@@ -1,0 +1,512 @@
+import AppKit
+import NemuCore
+import UniformTypeIdentifiers
+
+// MARK: - Helpers
+
+final class DropView: NSView {
+    var onFile: ((URL) -> Void)?
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        registerForDraggedTypes([.fileURL])
+    }
+    required init?(coder: NSCoder) { fatalError() }
+    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation { .copy }
+    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        guard let str = sender.draggingPasteboard.string(forType: .fileURL),
+              let url = URL(string: str) else { return false }
+        onFile?(url)
+        return true
+    }
+}
+
+func label(_ text: String, size: CGFloat = 12, weight: NSFont.Weight = .regular, color: NSColor = .labelColor) -> NSTextField {
+    let l = NSTextField(labelWithString: text)
+    l.font = .systemFont(ofSize: size, weight: weight)
+    l.textColor = color
+    l.lineBreakMode = .byTruncatingTail
+    l.translatesAutoresizingMaskIntoConstraints = false
+    return l
+}
+
+func button(_ title: String, target: AnyObject, action: Selector) -> NSButton {
+    let b = NSButton(title: title, target: target, action: action)
+    b.bezelStyle = .rounded
+    b.translatesAutoresizingMaskIntoConstraints = false
+    return b
+}
+
+// MARK: - Main controller
+
+final class MainController: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSWindowDelegate {
+    let window: NSWindow
+    private let split = NSSplitView()
+    private let instanceTable = NSTableView()
+    private let appsTable = NSTableView()
+    private let nameLabel = label("No instance", size: 20, weight: .semibold)
+    private let statusLabel = label("—", size: 11, color: .secondaryLabelColor)
+    private let previewBox = NSView()
+    private let preview = NSImageView()
+    private var previewAspect: NSLayoutConstraint?
+    private let hintLabel = label("Drag an APK here to install", size: 11, color: .tertiaryLabelColor)
+    private lazy var bootButton = button("Boot", target: self, action: #selector(toggleBoot))
+    private lazy var installButton = button("Install APK…", target: self, action: #selector(installAPK))
+    private lazy var playerButton = button("Player", target: self, action: #selector(showPlayer))
+    private lazy var deleteButton = button("Delete", target: self, action: #selector(deleteInstance))
+
+    private var selected: Instance?
+    private var apps: [String] = []
+    private let queue = DispatchQueue(label: "com.mmadwn.nemu.adb")
+    private var previewBusy = false
+    private var timer: Timer?
+    private var tick = 0
+
+    override init() {
+        window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 1020, height: 680),
+            styleMask: [.titled, .closable, .miniaturizable, .resizable],
+            backing: .buffered, defer: false
+        )
+        super.init()
+        window.title = "Nemu"
+        window.center()
+        window.delegate = self
+        window.minSize = NSSize(width: 780, height: 520)
+        buildUI()
+    }
+
+    // MARK: UI
+
+    private func buildUI() {
+        split.isVertical = true
+        split.dividerStyle = .thin
+        split.translatesAutoresizingMaskIntoConstraints = false
+
+        let left = NSView()
+        let right = DropView()
+        right.onFile = { [weak self] url in self?.install(url) }
+
+        split.addArrangedSubview(left)
+        split.addArrangedSubview(right)
+
+        // Left: instance list + actions
+        let scroll = NSScrollView()
+        scroll.translatesAutoresizingMaskIntoConstraints = false
+        scroll.hasVerticalScroller = true
+        scroll.borderType = .noBorder
+        instanceTable.headerView = nil
+        instanceTable.addTableColumn(NSTableColumn(identifier: .init("name")))
+        instanceTable.rowHeight = 44
+        instanceTable.dataSource = self
+        instanceTable.delegate = self
+        instanceTable.doubleAction = #selector(toggleBoot)
+        instanceTable.target = self
+        scroll.documentView = instanceTable
+        left.addSubview(scroll)
+
+        let addButton = button("+", target: self, action: #selector(createInstance))
+        addButton.widthAnchor.constraint(equalToConstant: 34).isActive = true
+        let leftButtons = NSStackView(views: [addButton, bootButton, deleteButton])
+        leftButtons.spacing = 6
+        leftButtons.translatesAutoresizingMaskIntoConstraints = false
+        left.addSubview(leftButtons)
+
+        NSLayoutConstraint.activate([
+            scroll.topAnchor.constraint(equalTo: left.topAnchor),
+            scroll.leadingAnchor.constraint(equalTo: left.leadingAnchor),
+            scroll.trailingAnchor.constraint(equalTo: left.trailingAnchor),
+            scroll.bottomAnchor.constraint(equalTo: leftButtons.topAnchor, constant: -8),
+            leftButtons.leadingAnchor.constraint(equalTo: left.leadingAnchor, constant: 10),
+            leftButtons.trailingAnchor.constraint(lessThanOrEqualTo: left.trailingAnchor, constant: -10),
+            leftButtons.bottomAnchor.constraint(equalTo: left.bottomAnchor, constant: -10),
+        ])
+        left.widthAnchor.constraint(greaterThanOrEqualToConstant: 240).isActive = true
+        left.widthAnchor.constraint(lessThanOrEqualToConstant: 340).isActive = true
+        split.setHoldingPriority(NSLayoutConstraint.Priority(300), forSubviewAt: 0)
+
+        // Right: header, preview, actions, apps
+        preview.translatesAutoresizingMaskIntoConstraints = false
+        preview.imageScaling = .scaleProportionallyUpOrDown
+        preview.setContentHuggingPriority(.init(1), for: .horizontal)
+        preview.setContentHuggingPriority(.init(1), for: .vertical)
+        preview.setContentCompressionResistancePriority(.init(1), for: .horizontal)
+        preview.setContentCompressionResistancePriority(.init(1), for: .vertical)
+        preview.wantsLayer = true
+        preview.layer?.backgroundColor = NSColor.black.cgColor
+        preview.layer?.cornerRadius = 8
+        preview.layer?.masksToBounds = true
+        previewBox.translatesAutoresizingMaskIntoConstraints = false
+        previewBox.wantsLayer = true
+        previewBox.layer?.backgroundColor = NSColor(calibratedWhite: 0.08, alpha: 1).cgColor
+        previewBox.layer?.cornerRadius = 8
+        previewBox.layer?.masksToBounds = true
+        previewBox.addSubview(preview)
+
+        let rightButtons = NSStackView(views: [installButton, playerButton])
+        rightButtons.spacing = 8
+        rightButtons.translatesAutoresizingMaskIntoConstraints = false
+
+        let appsScroll = NSScrollView()
+        appsScroll.translatesAutoresizingMaskIntoConstraints = false
+        appsScroll.hasVerticalScroller = true
+        appsScroll.borderType = .bezelBorder
+        appsTable.headerView = nil
+        appsTable.addTableColumn(NSTableColumn(identifier: .init("app")))
+        appsTable.rowHeight = 22
+        appsTable.dataSource = self
+        appsTable.delegate = self
+        appsTable.doubleAction = #selector(launchSelectedApp)
+        appsTable.target = self
+        appsScroll.documentView = appsTable
+
+        right.addSubview(nameLabel)
+        right.addSubview(statusLabel)
+        right.addSubview(previewBox)
+        right.addSubview(rightButtons)
+        right.addSubview(appsScroll)
+        right.addSubview(hintLabel)
+
+        NSLayoutConstraint.activate([
+            nameLabel.topAnchor.constraint(equalTo: right.topAnchor, constant: 14),
+            nameLabel.leadingAnchor.constraint(equalTo: right.leadingAnchor, constant: 16),
+            nameLabel.trailingAnchor.constraint(equalTo: right.trailingAnchor, constant: -16),
+
+            statusLabel.topAnchor.constraint(equalTo: nameLabel.bottomAnchor, constant: 2),
+            statusLabel.leadingAnchor.constraint(equalTo: nameLabel.leadingAnchor),
+            statusLabel.trailingAnchor.constraint(equalTo: nameLabel.trailingAnchor),
+
+            previewBox.topAnchor.constraint(equalTo: statusLabel.bottomAnchor, constant: 10),
+            previewBox.centerXAnchor.constraint(equalTo: right.centerXAnchor),
+            previewBox.leadingAnchor.constraint(greaterThanOrEqualTo: right.leadingAnchor, constant: 16),
+            previewBox.trailingAnchor.constraint(lessThanOrEqualTo: right.trailingAnchor, constant: -16),
+            previewBox.bottomAnchor.constraint(equalTo: rightButtons.topAnchor, constant: -10),
+
+            preview.topAnchor.constraint(equalTo: previewBox.topAnchor),
+            preview.leadingAnchor.constraint(equalTo: previewBox.leadingAnchor),
+            preview.trailingAnchor.constraint(equalTo: previewBox.trailingAnchor),
+            preview.bottomAnchor.constraint(equalTo: previewBox.bottomAnchor),
+
+            rightButtons.leadingAnchor.constraint(equalTo: previewBox.leadingAnchor),
+            rightButtons.bottomAnchor.constraint(equalTo: appsScroll.topAnchor, constant: -8),
+
+            appsScroll.leadingAnchor.constraint(equalTo: previewBox.leadingAnchor),
+            appsScroll.trailingAnchor.constraint(equalTo: previewBox.trailingAnchor),
+            appsScroll.heightAnchor.constraint(equalToConstant: 150),
+            appsScroll.bottomAnchor.constraint(equalTo: hintLabel.topAnchor, constant: -6),
+
+            hintLabel.leadingAnchor.constraint(equalTo: previewBox.leadingAnchor),
+            hintLabel.bottomAnchor.constraint(equalTo: right.bottomAnchor, constant: -8),
+        ])
+
+        let root = DropView()
+        root.onFile = { [weak self] url in self?.install(url) }
+        root.addSubview(split)
+        NSLayoutConstraint.activate([
+            split.topAnchor.constraint(equalTo: root.topAnchor),
+            split.leadingAnchor.constraint(equalTo: root.leadingAnchor),
+            split.trailingAnchor.constraint(equalTo: root.trailingAnchor),
+            split.bottomAnchor.constraint(equalTo: root.bottomAnchor),
+        ])
+        window.contentView = root
+        split.setPosition(270, ofDividerAt: 0)
+        DispatchQueue.main.async { [weak self] in
+            self?.split.setPosition(270, ofDividerAt: 0)
+        }
+
+        timer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
+            self?.refresh()
+        }
+        refreshList()
+    }
+
+    // MARK: Table data
+
+    private var instances: [Instance] { InstanceStore.shared.all }
+
+    func numberOfRows(in tableView: NSTableView) -> Int {
+        tableView === instanceTable ? instances.count : apps.count
+    }
+
+    func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
+        let id = NSUserInterfaceItemIdentifier("cell")
+        let cell = tableView.makeView(withIdentifier: id, owner: self) as? NSTableCellView ?? {
+            let c = NSTableCellView()
+            c.identifier = id
+            let t = NSTextField(labelWithString: "")
+            t.translatesAutoresizingMaskIntoConstraints = false
+            t.lineBreakMode = .byTruncatingTail
+            c.addSubview(t)
+            c.textField = t
+            NSLayoutConstraint.activate([
+                t.leadingAnchor.constraint(equalTo: c.leadingAnchor, constant: 10),
+                t.trailingAnchor.constraint(equalTo: c.trailingAnchor, constant: -6),
+                t.centerYAnchor.constraint(equalTo: c.centerYAnchor),
+            ])
+            return c
+        }()
+
+        if tableView === instanceTable {
+            let inst = instances[row]
+            let state = inst.isRunning ? "●" : "○"
+            cell.textField?.stringValue = "\(state)  \(inst.name)\n     \(inst.width)×\(inst.height) · \(inst.cores)c"
+            cell.textField?.maximumNumberOfLines = 2
+            cell.textField?.font = .systemFont(ofSize: 12)
+        } else {
+            cell.textField?.stringValue = apps[row]
+            cell.textField?.font = .monospacedSystemFont(ofSize: 11, weight: .regular)
+        }
+        return cell
+    }
+
+    func tableViewSelectionDidChange(_ notification: Notification) {
+        guard let tv = notification.object as? NSTableView, tv === instanceTable else { return }
+        let row = instanceTable.selectedRow
+        guard instances.indices.contains(row) else { return }
+        select(instances[row])
+    }
+
+    // MARK: Actions
+
+    private func select(_ inst: Instance) {
+        selected = inst
+        nameLabel.stringValue = inst.name
+        previewAspect?.isActive = false
+        let aspect = previewBox.widthAnchor.constraint(
+            equalTo: previewBox.heightAnchor,
+            multiplier: CGFloat(inst.width) / CGFloat(max(inst.height, 1))
+        )
+        aspect.priority = NSLayoutConstraint.Priority(999)
+        aspect.isActive = true
+        previewAspect = aspect
+        bootButton.title = inst.isRunning ? "Stop" : "Boot"
+        refreshAppsIfBooted(inst)
+        refreshPreview(inst)
+    }
+
+    @objc private func refreshList() {
+        instanceTable.reloadData()
+        if selected == nil, let first = instances.first {
+            instanceTable.selectRowIndexes([0], byExtendingSelection: false)
+            select(first)
+        }
+    }
+
+    @objc private func createInstance() {
+        let count = instances.count + 1
+        do {
+            let inst = try Engine.create(name: "Instance \(count)")
+            refreshList()
+            if let row = instances.firstIndex(where: { $0.id == inst.id }) {
+                instanceTable.selectRowIndexes([row], byExtendingSelection: false)
+                select(inst)
+            }
+        } catch {
+            alert("Could not create instance", error.localizedDescription)
+        }
+    }
+
+    @objc private func toggleBoot() {
+        guard let inst = selected else { return }
+        if inst.isRunning {
+            Engine.stop(inst)
+            statusLabel.stringValue = "stopped"
+            refreshList()
+            return
+        }
+        do {
+            _ = try Engine.boot(inst)
+            bootButton.title = "Stop"
+            statusLabel.stringValue = "booting…"
+            let adbSerial = inst.serial
+            queue.async {
+                let adb = Adb(serial: adbSerial)
+                let ok = adb?.waitForBootBlocking(timeout: 240) ?? false
+                DispatchQueue.main.async {
+                    self.statusLabel.stringValue = ok ? "running · \(inst.serial)" : "boot timeout"
+                    self.refreshAppsIfBooted(inst)
+                    self.refreshPreview(inst)
+                }
+            }
+        } catch {
+            alert("Boot failed", error.localizedDescription)
+        }
+    }
+
+    @objc private func deleteInstance() {
+        guard let inst = selected else { return }
+        let alert = NSAlert()
+        alert.messageText = "Delete \(inst.name)?"
+        alert.informativeText = "This removes the AVD and all installed apps."
+        alert.addButton(withTitle: "Delete")
+        alert.addButton(withTitle: "Cancel")
+        if alert.runModal() == .alertFirstButtonReturn {
+            try? Engine.delete(inst)
+            selected = nil
+            nameLabel.stringValue = "No instance"
+            statusLabel.stringValue = "—"
+            preview.image = nil
+            apps = []
+            appsTable.reloadData()
+            refreshList()
+        }
+    }
+
+    @objc private func installAPK() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [UTType(filenameExtension: "apk") ?? .data]
+        panel.allowsMultipleSelection = false
+        if panel.runModal() == .OK, let url = panel.url { install(url) }
+    }
+
+    private func install(_ url: URL) {
+        guard let inst = selected, let adb = Engine.adb(inst) else {
+            alert("No instance", "Select an instance first.")
+            return
+        }
+        guard url.pathExtension.lowercased() == "apk" else {
+            alert("Not an APK", url.lastPathComponent)
+            return
+        }
+        statusLabel.stringValue = "installing \(url.lastPathComponent)…"
+        queue.async {
+            let result = (try? adb.install(apk: url))?.combined ?? "install failed"
+            DispatchQueue.main.async {
+                self.statusLabel.stringValue = result
+                self.refreshAppsIfBooted(inst)
+            }
+        }
+    }
+
+    @objc private func launchSelectedApp() {
+        guard let inst = selected, let adb = Engine.adb(inst) else { return }
+        let row = appsTable.clickedRow
+        guard apps.indices.contains(row) else { return }
+        let pkg = apps[row]
+        queue.async {
+            _ = try? adb.launch(package: pkg)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { self.refreshPreview(inst) }
+        }
+    }
+
+    private var players: [String: PlayerWindowController] = [:]
+
+    @objc private func showPlayer() {
+        guard let inst = selected else {
+            alert("No instance", "Select an instance first.")
+            return
+        }
+        openPlayer(inst)
+    }
+
+    func openPlayer(_ inst: Instance) {
+        guard inst.isRunning else {
+            alert("Not running", "Boot \(inst.name) first.")
+            return
+        }
+        if let existing = players[inst.id] {
+            existing.show()
+            return
+        }
+        let player = PlayerWindowController(instance: inst)
+        player.onClose = { [weak self] in self?.players.removeValue(forKey: inst.id) }
+        players[inst.id] = player
+        player.show()
+    }
+
+    // MARK: Refresh
+
+    private func refresh() {
+        tick += 1
+        if tick % 5 == 0 { instanceTable.reloadData() }
+        guard let inst = selected else { return }
+        let live = InstanceStore.shared.get(inst.id) ?? inst
+        if live.isRunning != inst.isRunning { bootButton.title = live.isRunning ? "Stop" : "Boot" }
+        if live.isRunning && tick % 3 == 0 { refreshPreview(live) }
+        if live.isRunning && tick % 15 == 0 { refreshAppsIfBooted(live) }
+    }
+
+    private func refreshAppsIfBooted(_ inst: Instance) {
+        guard inst.isRunning, let adb = Engine.adb(inst) else { return }
+        queue.async {
+            guard adb.isBooted() else { return }
+            let pkgs = (try? adb.thirdPartyPackages()) ?? []
+            DispatchQueue.main.async {
+                self.apps = pkgs
+                self.appsTable.reloadData()
+                self.statusLabel.stringValue = "running · \(inst.serial) · \(pkgs.count) apps"
+            }
+        }
+    }
+
+    private func refreshPreview(_ inst: Instance) {
+        guard inst.isRunning, !previewBusy, let adb = Engine.adb(inst) else { return }
+        previewBusy = true
+        queue.async {
+            let data = try? adb.screenshotPNG()
+            DispatchQueue.main.async {
+                if let data, let image = NSImage(data: data) {
+                    self.preview.image = image
+                    self.statusLabel.stringValue = "running · \(inst.serial) · \(inst.width)×\(inst.height)"
+                }
+                self.previewBusy = false
+            }
+        }
+    }
+
+    private func alert(_ title: String, _ message: String) {
+        let a = NSAlert()
+        a.messageText = title
+        a.informativeText = message
+        a.runModal()
+    }
+}
+
+// MARK: - App
+
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    var controller: MainController?
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        buildMenu()
+        controller = MainController()
+        controller?.window.makeKeyAndOrderFront(nil)
+        controller?.window.setContentSize(NSSize(width: 1020, height: 700))
+        NSApp.activate(ignoringOtherApps: true)
+
+        if let idx = CommandLine.arguments.firstIndex(of: "--player"),
+           idx + 1 < CommandLine.arguments.count,
+           let inst = InstanceStore.shared.get(CommandLine.arguments[idx + 1]) {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
+                self?.controller?.openPlayer(inst)
+            }
+        }
+    }
+
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+
+    private func buildMenu() {
+        let main = NSMenu()
+        let appItem = NSMenuItem()
+        main.addItem(appItem)
+        let appMenu = NSMenu()
+        appItem.submenu = appMenu
+        appMenu.addItem(withTitle: "About Nemu", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
+        appMenu.addItem(.separator())
+        appMenu.addItem(withTitle: "Quit Nemu", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        NSApp.mainMenu = main
+
+        let editItem = NSMenuItem()
+        main.addItem(editItem)
+        let edit = NSMenu(title: "Edit")
+        editItem.submenu = edit
+        edit.addItem(withTitle: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+        edit.addItem(withTitle: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        edit.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+    }
+}
+
+let app = NSApplication.shared
+app.setActivationPolicy(.regular)
+let delegate = AppDelegate()
+app.delegate = delegate
+app.run()

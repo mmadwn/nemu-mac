@@ -1,0 +1,232 @@
+import Foundation
+import Darwin
+
+public enum Engine {
+    // MARK: - Ports
+
+    static func portIsFree(_ port: Int) -> Bool {
+        let fd = socket(AF_INET, SOCK_STREAM, 0)
+        guard fd >= 0 else { return false }
+        defer { close(fd) }
+        var addr = sockaddr_in()
+        addr.sin_family = sa_family_t(AF_INET)
+        addr.sin_port = in_port_t(UInt16(port).bigEndian)
+        addr.sin_addr.s_addr = inet_addr("127.0.0.1")
+        let bound = withUnsafePointer(to: &addr) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                bind(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
+            }
+        }
+        return bound == 0
+    }
+
+    static func allocatePort(excluding: Set<Int>) -> Int {
+        var port = 5572
+        while port < 5700 {
+            if !excluding.contains(port), portIsFree(port) { return port }
+            port += 2
+        }
+        return 5572
+    }
+
+    // MARK: - Create
+
+    public static func create(
+        name: String,
+        systemImage: String = "system-images;android-36.1;google_apis_playstore;arm64-v8a",
+        device: String = "medium_phone",
+        cores: Int = 4,
+        memoryMB: Int = 4096,
+        width: Int = 720,
+        height: Int = 1600,
+        dpi: Int = 320
+    ) throws -> Instance {
+        try NemuPaths.ensure()
+        guard let avdmanager = Sdk.avdmanager, let javaHome = Sdk.javaHome else {
+            throw NemuError.missingTool("Android SDK cmdline-tools or Java (Android Studio JBR)")
+        }
+
+        var imageComponents = systemImage.split(separator: ";").map(String.init)
+        if imageComponents.first == "system-images" { imageComponents.removeFirst() }
+        let imagePath = imageComponents.joined(separator: "/")
+        guard let images = Sdk.systemImages,
+              FileManager.default.fileExists(atPath: images.appendingPathComponent(imagePath).path) else {
+            throw NemuError.failed("System image not installed: \(systemImage).\nInstall it with sdkmanager first.")
+        }
+
+        let existing = InstanceStore.shared.all
+        let nextID = (existing.compactMap { Int($0.id) }.max() ?? 0) + 1
+        let id = String(nextID)
+        let avdName = "nemu_\(id)"
+
+        // Replace leftovers with the same AVD name.
+        try? FileManager.default.removeItem(at: NemuPaths.avdRoot.appendingPathComponent("\(avdName).avd"))
+        try? FileManager.default.removeItem(at: NemuPaths.avdRoot.appendingPathComponent("\(avdName).ini"))
+        _ = try? Shell.run(avdmanager, ["delete", "avd", "-n", avdName], env: ["JAVA_HOME": javaHome.path])
+
+        let result = try Shell.run(
+            avdmanager,
+            ["create", "avd", "-n", avdName, "-k", systemImage, "-d", device, "--force"],
+            env: ["JAVA_HOME": javaHome.path],
+            input: "no\n"
+        )
+        let configURL = NemuPaths.avdRoot.appendingPathComponent("\(avdName).avd/config.ini")
+        guard FileManager.default.fileExists(atPath: configURL.path) else {
+            throw NemuError.failed("avdmanager failed to create \(avdName):\n\(result.combined)")
+        }
+
+        // avdmanager (cmdline-tools vs SDK XML v4) writes `target=android-0`, which
+        // makes the emulator think the ABI is unknown and silently falls back to TCG.
+        // The target string is what enables HVF on Apple Silicon.
+        let iniURL = NemuPaths.avdRoot.appendingPathComponent("\(avdName).ini")
+        var ini = try ConfigFile(contents: String(contentsOf: iniURL, encoding: .utf8))
+        let apiName = systemImage.split(separator: ";").dropFirst().first.map(String.init) ?? "android-36.1"
+        ini["target"] = apiName.hasPrefix("android-") ? apiName : "android-" + apiName
+        try ini.write(to: iniURL)
+
+        var cfg = try ConfigFile(contents: String(contentsOf: configURL, encoding: .utf8))
+        cfg["avd.id"] = avdName
+        cfg["avd.name"] = avdName
+        cfg["hw.cpu.ncore"] = String(cores)
+        cfg["hw.ramSize"] = String(memoryMB)
+        cfg["hw.gpu.enabled"] = "yes"
+        cfg["hw.gpu.mode"] = "host"
+        cfg["hw.keyboard"] = "yes"
+        cfg["PlayStore.enabled"] = "true"
+        cfg["hw.lcd.width"] = String(width)
+        cfg["hw.lcd.height"] = String(height)
+        cfg["hw.lcd.density"] = String(dpi)
+        cfg["disk.dataPartition.size"] = "8G"
+        cfg["fastboot.forceColdBoot"] = "no"
+        cfg["fastboot.forceFastBoot"] = "yes"
+        cfg.remove { line in
+            let key = line.split(separator: "=", maxSplits: 1).first.map(String.init) ?? line
+            return key.hasPrefix("skin.") || key == "disk.dataPartition.path"
+        }
+        try cfg.write(to: configURL)
+
+        let port = allocatePort(excluding: Set(existing.map(\.port)))
+        let instance = Instance(
+            id: id, name: name, avdName: avdName, port: port,
+            cores: cores, memoryMB: memoryMB, width: width, height: height, dpi: dpi,
+            systemImage: systemImage, device: device,
+            createdAt: Date(), lastPid: 0
+        )
+        InstanceStore.shared.upsert(instance)
+        return instance
+    }
+
+    // MARK: - Boot / stop
+
+    @discardableResult
+    public static func boot(_ instance: Instance, headless: Bool = true) throws -> Int32 {
+        // NEMU_ENGINE_BIN lets the app boot with the locally built engine.
+        let env = ProcessInfo.processInfo.environment
+        let engineURL = env["NEMU_ENGINE_BIN"].map { URL(fileURLWithPath: $0) } ?? Sdk.emulator
+        guard let emulator = engineURL else { throw NemuError.missingTool("emulator") }
+        if instance.isRunning { throw NemuError.alreadyRunning }
+
+        // The emulator registers with the adb server at launch; without a live
+        // server it comes up unreachable (no console port, no adb device).
+        if let adb = Sdk.adb {
+            _ = try? Shell.run(adb, ["start-server"])
+        }
+
+        // A killed instance can leave its AVD lock behind; a live one must keep it.
+        if !avdProcessRunning(instance.avdName) {
+            for lock in ["multiinstance.lock", "hardware-qemu.ini.lock"] {
+                try? FileManager.default.removeItem(at: instance.avdDir.appendingPathComponent(lock))
+            }
+        }
+
+        var args = [
+            "-avd", instance.avdName,
+            "-port", String(instance.port),
+            "-gpu", "host",
+            "-no-audio",
+            "-no-boot-anim",
+            "-netdelay", "none",
+            "-netspeed", "full",
+            "-grpc", String(instance.grpcPort),
+            "-no-snapshot",
+        ]
+        if headless { args.append("-no-window") }
+
+        var childEnv = ProcessInfo.processInfo.environment
+        if let sdk = Sdk.root { childEnv["ANDROID_SDK_ROOT"] = sdk.path }
+        if let dyld = childEnv["NEMU_ENGINE_DYLD_LIBRARY_PATH"] { childEnv["DYLD_LIBRARY_PATH"] = dyld }
+        if childEnv["NEMU_ENGINE_BIN"] != nil, childEnv["ANDROID_EMULATOR_LAUNCHER_DIR"] == nil {
+            // Built engine lives at <objs>/qemu/<os>-<arch>/qemu-system-*; the
+            // launcher dir is <objs>.
+            let objs = emulator.deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            childEnv["ANDROID_EMULATOR_LAUNCHER_DIR"] = objs.path
+        }
+
+        let p = Process()
+        p.executableURL = emulator
+        p.arguments = args
+        p.environment = childEnv
+
+        try NemuPaths.ensure()
+        let log = instance.logFile
+        FileManager.default.createFile(atPath: log.path, contents: nil)
+        guard let handle = try? FileHandle(forWritingTo: log) else {
+            throw NemuError.failed("Cannot open log file \(log.path)")
+        }
+        p.standardOutput = handle
+        p.standardError = handle
+        try p.run()
+
+        var updated = instance
+        updated.lastPid = p.processIdentifier
+        InstanceStore.shared.upsert(updated)
+        return p.processIdentifier
+    }
+
+    static func avdProcessRunning(_ avdName: String) -> Bool {
+        let result = try? Shell.run(URL(fileURLWithPath: "/usr/bin/pgrep"),
+                                    ["-f", "qemu-system-aarch64.*-avd \(avdName)"])
+        return result?.ok ?? false
+    }
+
+    public static func stop(_ instance: Instance) {
+        if let adb = Adb(serial: instance.serial) { adb.kill() }
+        let pid = instance.lastPid
+        if pidAlive(pid) {
+            for _ in 0..<40 {
+                if !pidAlive(pid) { break }
+                usleep(250_000)
+            }
+            if pidAlive(pid) { kill(pid, SIGTERM) }
+            for _ in 0..<20 {
+                if !pidAlive(pid) { break }
+                usleep(250_000)
+            }
+            if pidAlive(pid) { kill(pid, SIGKILL) }
+        }
+        for lock in ["multiinstance.lock", "hardware-qemu.ini.lock"] {
+            try? FileManager.default.removeItem(at: instance.avdDir.appendingPathComponent(lock))
+        }
+        var updated = instance
+        updated.lastPid = 0
+        InstanceStore.shared.upsert(updated)
+    }
+
+    public static func delete(_ instance: Instance) throws {
+        stop(instance)
+        try? FileManager.default.removeItem(at: instance.avdDir)
+        try? FileManager.default.removeItem(at: instance.avdIni)
+        try? FileManager.default.removeItem(at: instance.logFile)
+        InstanceStore.shared.remove(instance.id)
+    }
+
+    // MARK: - Convenience
+
+    public static func adb(_ instance: Instance) -> Adb? { Adb(serial: instance.serial) }
+
+    public static func refresh(_ instance: Instance) -> Instance {
+        var copy = instance
+        if !pidAlive(copy.lastPid) { copy.lastPid = 0 }
+        return copy
+    }
+}
