@@ -7,8 +7,9 @@
 - Direct capture is used only when the topmost full-screen layer is opaque;
   transparent windows (launcher) fall back to composed capture so the
   wallpaper and icons stay visible.
-- Captured layers are scaled to the requested size with their own aspect
-  ratio; the player rotates/resizes from the gRPC rotation metadata.
+- Frames arrive display-oriented: the engine keeps the display aspect when
+  sizing screenshots, and the player shows them as delivered (window aspect and
+  touch mapping follow the frame dimensions).
 
 ## Minetest stutter tuning (guest)
 
