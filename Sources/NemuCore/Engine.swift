@@ -153,6 +153,7 @@ public enum Engine {
         if headless { args.append("-no-window") }
 
         var childEnv = ProcessInfo.processInfo.environment
+        if childEnv["NEMU_CAPTURE_LAYER"] == nil { childEnv["NEMU_CAPTURE_LAYER"] = "1" }
         if let sdk = Sdk.root { childEnv["ANDROID_SDK_ROOT"] = sdk.path }
         if let dyld = childEnv["NEMU_ENGINE_DYLD_LIBRARY_PATH"] { childEnv["DYLD_LIBRARY_PATH"] = dyld }
         if childEnv["NEMU_ENGINE_BIN"] != nil, childEnv["ANDROID_EMULATOR_LAUNCHER_DIR"] == nil {
