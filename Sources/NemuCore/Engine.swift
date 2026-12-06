@@ -163,25 +163,65 @@ public enum Engine {
             childEnv["ANDROID_EMULATOR_LAUNCHER_DIR"] = objs.path
         }
 
-        let p = Process()
-        p.executableURL = emulator
-        p.arguments = args
-        p.environment = childEnv
-
         try NemuPaths.ensure()
         let log = instance.logFile
-        FileManager.default.createFile(atPath: log.path, contents: nil)
-        guard let handle = try? FileHandle(forWritingTo: log) else {
-            throw NemuError.failed("Cannot open log file \(log.path)")
-        }
-        p.standardOutput = handle
-        p.standardError = handle
-        try p.run()
+        let pid = try spawnDetached(executable: emulator, arguments: args,
+                                    environment: childEnv, log: log)
 
         var updated = instance
-        updated.lastPid = p.processIdentifier
+        updated.lastPid = pid
         InstanceStore.shared.upsert(updated)
-        return p.processIdentifier
+        return pid
+    }
+
+    /// Spawns the engine in its own session (`POSIX_SPAWN_SETSID`) so closing
+    /// the launching terminal cannot deliver SIGHUP to an emulator that is
+    /// still running.
+    private static func spawnDetached(executable: URL,
+                                      arguments: [String],
+                                      environment: [String: String],
+                                      log: URL) throws -> Int32 {
+        var actions: posix_spawn_file_actions_t? = nil
+        posix_spawn_file_actions_init(&actions)
+        defer { posix_spawn_file_actions_destroy(&actions) }
+
+        let logPath = log.path
+        let openPath: (UnsafePointer<CChar>) -> Void = { path in
+            posix_spawn_file_actions_addopen(&actions, STDOUT_FILENO, path,
+                                             O_WRONLY | O_CREAT | O_APPEND, 0o644)
+            posix_spawn_file_actions_addopen(&actions, STDERR_FILENO, path,
+                                             O_WRONLY | O_CREAT | O_APPEND, 0o644)
+        }
+        logPath.withCString(openPath)
+
+        var attributes: posix_spawnattr_t? = nil
+        posix_spawnattr_init(&attributes)
+        defer { posix_spawnattr_destroy(&attributes) }
+        posix_spawnattr_setflags(&attributes, Int16(POSIX_SPAWN_SETSID))
+
+        let argStrings: [String] = [executable.path] + arguments
+        var argv = argStrings.map { strdup($0) }
+        defer { argv.forEach { free($0) } }
+        var argvPointers: [UnsafeMutablePointer<CChar>?] = argv.map { $0 }
+        argvPointers.append(nil)
+
+        let envStrings: [String] = environment.map { "\($0.key)=\($0.value)" }
+        var envp = envStrings.map { strdup($0) }
+        defer { envp.forEach { free($0) } }
+        var envPointers: [UnsafeMutablePointer<CChar>?] = envp.map { $0 }
+        envPointers.append(nil)
+
+        var pid: pid_t = 0
+        let result = argvPointers.withUnsafeMutableBufferPointer { argvBuffer in
+            envPointers.withUnsafeMutableBufferPointer { envBuffer in
+                posix_spawn(&pid, executable.path, &actions, &attributes,
+                            argvBuffer.baseAddress, envBuffer.baseAddress)
+            }
+        }
+        guard result == 0 else {
+            throw NemuError.failed("posix_spawn failed: \(String(cString: strerror(result)))")
+        }
+        return pid
     }
 
     static func avdProcessRunning(_ avdName: String) -> Bool {
