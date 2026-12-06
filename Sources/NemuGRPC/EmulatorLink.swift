@@ -14,6 +14,9 @@ public final class EmulatorLink {
         public let rgba: Data?
         public let width: Int
         public let height: Int
+        /// Display rotation in degrees; the frame pixels are rotated by this
+        /// amount, so clients rotate by its inverse to view them upright.
+        public let rotation: Double
     }
 
     public typealias FrameHandler = (_ frame: Frame) -> Void
@@ -57,8 +60,15 @@ public final class EmulatorLink {
         stream = client.streamScreenshot(format) { image in
             let w = image.format.width > 0 ? Int(image.format.width) : width
             let h = image.format.height > 0 ? Int(image.format.height) : height
+            let rotation: Double
+            switch image.format.rotation.rotation {
+            case .landscape: rotation = 90
+            case .reversePortrait: rotation = 180
+            case .reverseLandscape: rotation = -90
+            default: rotation = 0
+            }
             onFrame(Frame(mapped: buffer, rgba: buffer == nil ? image.image : nil,
-                          width: w, height: h))
+                          width: w, height: h, rotation: rotation))
         }
         stream?.status.whenFailure { error in
             NSLog("NemuGRPC stream failed: %@", String(describing: error))

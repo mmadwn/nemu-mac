@@ -144,17 +144,22 @@ final class PlayerSurface: NSView {
     private var uploadDims = (0, 0)
     private var scheduled = false
     private let lock = NSLock()
+    private var lastAppliedRotation: Double = -999
+    private var lastWindowWidth = 0
+    private var lastWindowHeight = 0
 
     private static let shaderSource = """
     #include <metal_stdlib>
     using namespace metal;
     struct VOut { float4 position [[position]]; float2 uv; };
-    vertex VOut vertexMain(uint vid [[vertex_id]]) {
+    vertex VOut vertexMain(uint vid [[vertex_id]], constant float2 &rot [[buffer(1)]]) {
         float2 p[3] = { float2(-1.0, -1.0), float2(3.0, -1.0), float2(-1.0, 3.0) };
         float2 uv[3] = { float2(0.0, 1.0), float2(2.0, 1.0), float2(0.0, -1.0) };
         VOut out;
         out.position = float4(p[vid], 0.0, 1.0);
-        out.uv = uv[vid];
+        float2 c = uv[vid] - 0.5;
+        out.uv = float2(c.x * rot.x - c.y * rot.y,
+                        c.x * rot.y + c.y * rot.x) + 0.5;
         return out;
     }
     fragment float4 fragmentMain(VOut in [[stage_in]], texture2d<float> tex [[texture(0)]]) {
@@ -315,13 +320,24 @@ final class PlayerSurface: NSView {
             message.isHidden = true
         }
 
-        let frameWidth = Double(renderTexture.width)
-        let frameHeight = Double(renderTexture.height)
+        let rotation = frame.rotation
+        if rotation != lastAppliedRotation
+            || abs(frame.width - lastWindowWidth) > 2
+            || abs(frame.height - lastWindowHeight) > 2 {
+            lastAppliedRotation = rotation
+            lastWindowWidth = frame.width
+            lastWindowHeight = frame.height
+            applyWindowRotation(rotation: rotation,
+                                frameWidth: frame.width, frameHeight: frame.height)
+        }
+        let quarterTurn = Int(abs(rotation).rounded()) % 180 != 0
+        let rotatedWidth = Double(quarterTurn ? frame.height : frame.width)
+        let rotatedHeight = Double(quarterTurn ? frame.width : frame.height)
         let drawableWidth = Double(drawable.texture.width)
         let drawableHeight = Double(drawable.texture.height)
-        let scale = min(drawableWidth / frameWidth, drawableHeight / frameHeight)
-        let viewWidth = frameWidth * scale
-        let viewHeight = frameHeight * scale
+        let scale = min(drawableWidth / rotatedWidth, drawableHeight / rotatedHeight)
+        let viewWidth = rotatedWidth * scale
+        let viewHeight = rotatedHeight * scale
 
         let pass = MTLRenderPassDescriptor()
         pass.colorAttachments[0].texture = drawable.texture
@@ -338,10 +354,25 @@ final class PlayerSurface: NSView {
         ))
         encoder.setRenderPipelineState(pipeline)
         encoder.setFragmentTexture(renderTexture, index: 0)
+        let angle = Float(-rotation * Double.pi / 180)
+        var rotationUniform = SIMD2<Float>(cos(angle), sin(angle))
+        encoder.setVertexBytes(&rotationUniform,
+                               length: MemoryLayout<SIMD2<Float>>.size, index: 1)
         encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
         encoder.endEncoding()
         commandBuffer.present(drawable)
         commandBuffer.commit()
+    }
+
+    private func applyWindowRotation(rotation: Double, frameWidth: Int, frameHeight: Int) {
+        guard let window else { return }
+        let quarterTurn = Int(abs(rotation).rounded()) % 180 != 0
+        let aspect = quarterTurn
+            ? Double(frameWidth) / Double(max(frameHeight, 1))
+            : Double(frameHeight) / Double(max(frameWidth, 1))
+        window.minSize = NSSize(width: 240, height: 120)
+        let width: CGFloat = 700
+        window.setContentSize(NSSize(width: width, height: width * CGFloat(aspect)))
     }
 
     private func updateDrawableSize() {
@@ -367,16 +398,39 @@ final class PlayerSurface: NSView {
     // MARK: Input
 
     private func mapped(_ event: NSEvent) -> (Int, Int)? {
-        guard deviceWidth > 0, deviceHeight > 0, bounds.width > 0, bounds.height > 0 else { return nil }
+        lock.lock()
+        let frame = latestFrame
+        lock.unlock()
+        let frameWidth = frame?.width ?? deviceWidth
+        let frameHeight = frame?.height ?? deviceHeight
+        let rotation = frame?.rotation ?? 0
+        let quarterTurn = Int(abs(rotation).rounded()) % 180 != 0
+        let displayWidth = CGFloat(quarterTurn ? frameHeight : frameWidth)
+        let displayHeight = CGFloat(quarterTurn ? frameWidth : frameHeight)
+        guard deviceWidth > 0, deviceHeight > 0,
+              displayWidth > 0, displayHeight > 0,
+              bounds.width > 0, bounds.height > 0 else { return nil }
         let p = convert(event.locationInWindow, from: nil)
-        let scale = min(bounds.width / CGFloat(deviceWidth), bounds.height / CGFloat(deviceHeight))
-        let ox = (bounds.width - CGFloat(deviceWidth) * scale) / 2
-        let oy = (bounds.height - CGFloat(deviceHeight) * scale) / 2
-        let x = ((p.x - ox) / scale).rounded()
-        let y = ((p.y - oy) / scale).rounded()
-        guard x >= 0, y >= 0, x < CGFloat(deviceWidth), y < CGFloat(deviceHeight) else { return nil }
-        // AppKit's origin is bottom-left; Android's is top-left.
-        return (Int(x), deviceHeight - 1 - Int(y))
+        let scale = min(bounds.width / displayWidth, bounds.height / displayHeight)
+        let ox = (bounds.width - displayWidth * scale) / 2
+        let oy = (bounds.height - displayHeight * scale) / 2
+        // Viewport coordinates: bottom-left origin, matching the vertex uv.
+        let a = (p.x - ox) / scale / displayWidth
+        let b = (p.y - oy) / scale / displayHeight
+        guard a >= 0, a < 1, b >= 0, b < 1 else { return nil }
+        // Undo the texture rotation applied by the shader to find the source
+        // pixel in the unrotated frame.
+        let uvx = a, uvy = 1 - b
+        let angle = rotation * Double.pi / 180
+        let c = cos(angle), s = sin(angle)
+        let du = uvx - 0.5, dv = uvy - 0.5
+        let su = du * c - dv * s + 0.5
+        let sv = du * s + dv * c + 0.5
+        guard su >= 0, su < 1, sv >= 0, sv < 1 else { return nil }
+        let x = Int((su * CGFloat(deviceWidth)).rounded())
+        let y = Int((sv * CGFloat(deviceHeight)).rounded())
+        guard x >= 0, y >= 0, x < deviceWidth, y < deviceHeight else { return nil }
+        return (x, y)
     }
 
     override func mouseDown(with event: NSEvent) {
