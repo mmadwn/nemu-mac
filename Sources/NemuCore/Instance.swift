@@ -45,6 +45,9 @@ public struct ResolutionPreset: Sendable {
         ResolutionPreset(name: "720p", width: 720, height: 1600, dpi: 320),
         ResolutionPreset(name: "1080p", width: 1080, height: 1920, dpi: 440),
         ResolutionPreset(name: "1440p", width: 1440, height: 2560, dpi: 560),
+        ResolutionPreset(name: "720p-land", width: 1600, height: 720, dpi: 320),
+        ResolutionPreset(name: "1080p-land", width: 1920, height: 1080, dpi: 440),
+        ResolutionPreset(name: "1440p-land", width: 2560, height: 1440, dpi: 560),
     ]
 
     public static func named(_ value: String) -> ResolutionPreset? {
