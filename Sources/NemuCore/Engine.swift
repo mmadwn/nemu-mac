@@ -143,7 +143,6 @@ public enum Engine {
             "-avd", instance.avdName,
             "-port", String(instance.port),
             "-gpu", "host",
-            "-no-audio",
             "-no-boot-anim",
             "-netdelay", "none",
             "-netspeed", "full",
@@ -151,6 +150,9 @@ public enum Engine {
             "-no-snapshot",
         ]
         if headless { args.append("-no-window") }
+        // Audio shares the host device through QEMU's CoreAudio backend; the
+        // guest goldfish audio device is enabled by hw.audioOutput/Input.
+        if ProcessInfo.processInfo.environment["NEMU_NO_AUDIO"] == "1" { args.append("-no-audio") }
 
         var childEnv = ProcessInfo.processInfo.environment
         if childEnv["GFXSTREAM_CAPTURE_LAYER"] == nil { childEnv["GFXSTREAM_CAPTURE_LAYER"] = "1" }
