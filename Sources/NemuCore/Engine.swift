@@ -280,19 +280,36 @@ public enum Engine {
     }
 
     public static func stop(_ instance: Instance) {
-        if let adb = Adb(serial: instance.serial) { adb.kill() }
+        if let adb = Adb(serial: instance.serial) {
+            // Flush the guest filesystem before shutdown so installs survive
+            // even if the snapshot save is interrupted.
+            _ = try? adb.shell("sync")
+            adb.kill()
+        }
         let pid = instance.lastPid
+        var forced = false
         if pidAlive(pid) {
-            for _ in 0..<40 {
+            // A graceful stop also writes the quick boot snapshot (RAM + disk
+            // metadata). Saving can take well over 15 s for a 3-4 GB guest, so
+            // give it up to a minute before escalating; killing mid-save can
+            // leave the qcow2/snapshot inconsistent and lose recent installs.
+            for _ in 0..<240 {
                 if !pidAlive(pid) { break }
                 usleep(250_000)
             }
             if pidAlive(pid) { kill(pid, SIGTERM) }
-            for _ in 0..<20 {
+            for _ in 0..<120 {
                 if !pidAlive(pid) { break }
                 usleep(250_000)
             }
-            if pidAlive(pid) { kill(pid, SIGKILL) }
+            if pidAlive(pid) {
+                kill(pid, SIGKILL)
+                forced = true
+            }
+        }
+        if forced {
+            // A snapshot killed mid-write must not be restored next boot.
+            try? FileManager.default.removeItem(at: instance.avdDir.appendingPathComponent("snapshots"))
         }
         for lock in ["multiinstance.lock", "hardware-qemu.ini.lock"] {
             try? FileManager.default.removeItem(at: instance.avdDir.appendingPathComponent(lock))
