@@ -58,6 +58,9 @@ final class MainController: NSObject, NSTableViewDataSource, NSTableViewDelegate
     private var apps: [String] = []
     private let queue = DispatchQueue(label: "com.mmadwn.nemu.adb")
     private var previewBusy = false
+    private var stoppingId: String?
+    private var stopStartedAt: Date?
+    private var stopPhase = "stopping"
     private var timer: Timer?
     private var tick = 0
 
@@ -282,7 +285,9 @@ final class MainController: NSObject, NSTableViewDataSource, NSTableViewDelegate
         aspect.priority = NSLayoutConstraint.Priority(999)
         aspect.isActive = true
         previewAspect = aspect
-        bootButton.title = inst.isRunning ? "Stop" : "Boot"
+        if stoppingId != inst.id {
+            bootButton.title = inst.isRunning ? "Stop" : "Boot"
+        }
         refreshAppsIfBooted(inst)
         refreshPreview(inst)
     }
@@ -392,12 +397,41 @@ final class MainController: NSObject, NSTableViewDataSource, NSTableViewDelegate
         }
     }
 
+    private func startStop(_ inst: Instance) {
+        stoppingId = inst.id
+        stopStartedAt = Date()
+        stopPhase = "stopping"
+        bootButton.isEnabled = false
+        bootButton.title = "Stopping…"
+        statusLabel.stringValue = "stopping"
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            Engine.stop(inst) { phase in
+                DispatchQueue.main.async {
+                    guard let self, self.stoppingId == inst.id else { return }
+                    self.stopPhase = phase
+                }
+            }
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.stoppingId = nil
+                self.stopStartedAt = nil
+                self.bootButton.isEnabled = true
+                self.bootButton.title = "Boot"
+                self.statusLabel.stringValue = "stopped"
+                self.refreshList()
+                if let live = InstanceStore.shared.get(inst.id) {
+                    self.select(live)
+                    self.statusLabel.stringValue = "stopped"
+                }
+            }
+        }
+    }
+
     @objc private func toggleBoot() {
         guard let inst = selected else { return }
+        if stoppingId != nil { return }
         if inst.isRunning {
-            Engine.stop(inst)
-            statusLabel.stringValue = "stopped"
-            refreshList()
+            startStop(inst)
             return
         }
         do {
@@ -507,6 +541,11 @@ final class MainController: NSObject, NSTableViewDataSource, NSTableViewDelegate
         tick += 1
         if tick % 5 == 0 { instanceTable.reloadData() }
         guard let inst = selected else { return }
+        if stoppingId == inst.id {
+            let elapsed = Int(Date().timeIntervalSince(stopStartedAt ?? Date()))
+            statusLabel.stringValue = "\(stopPhase) · \(elapsed)s"
+            return
+        }
         let live = InstanceStore.shared.get(inst.id) ?? inst
         if live.isRunning != inst.isRunning { bootButton.title = live.isRunning ? "Stop" : "Boot" }
         if live.isRunning && tick % 3 == 0 { refreshPreview(live) }

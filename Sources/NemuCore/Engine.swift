@@ -279,13 +279,40 @@ public enum Engine {
         return result?.ok ?? false
     }
 
-    public static func stop(_ instance: Instance) {
+    public static func stop(_ instance: Instance, progress: ((String) -> Void)? = nil) {
+        let logPath = instance.logFile.path
+        let startSize = (try? FileManager.default.attributesOfItem(atPath: logPath)[.size] as? Int) ?? 0
+        var logOffset = startSize
+        var phase = "stopping"
+        func report(_ next: String) {
+            guard next != phase else { return }
+            phase = next
+            progress?(next)
+        }
+        func scanLog() {
+            guard let handle = try? FileHandle(forReadingFrom: instance.logFile) else { return }
+            defer { try? handle.close() }
+            do {
+                try handle.seek(toOffset: UInt64(logOffset))
+                guard let data = try handle.readToEnd() else { return }
+                logOffset += data.count
+                guard let text = String(data: data, encoding: .utf8) else { return }
+                if text.contains("Saving with gfxstream") {
+                    report("saving snapshot")
+                } else if text.contains("Not saving state") || text.contains("Deleting snapshot") {
+                    report("snapshot skipped")
+                }
+            } catch {}
+        }
+
         if let adb = Adb(serial: instance.serial) {
             // Flush the guest filesystem before shutdown so installs survive
             // even if the snapshot save is interrupted.
             _ = try? adb.shell("sync")
+            report("flushing disk")
             adb.kill()
         }
+        report("waiting for shutdown")
         let pid = instance.lastPid
         var forced = false
         if pidAlive(pid) {
@@ -295,14 +322,17 @@ public enum Engine {
             // leave the qcow2/snapshot inconsistent and lose recent installs.
             for _ in 0..<240 {
                 if !pidAlive(pid) { break }
+                scanLog()
                 usleep(250_000)
             }
             if pidAlive(pid) { kill(pid, SIGTERM) }
             for _ in 0..<120 {
                 if !pidAlive(pid) { break }
+                scanLog()
                 usleep(250_000)
             }
             if pidAlive(pid) {
+                report("forcing shutdown")
                 kill(pid, SIGKILL)
                 forced = true
             }
@@ -317,6 +347,7 @@ public enum Engine {
         var updated = instance
         updated.lastPid = 0
         InstanceStore.shared.upsert(updated)
+        report("stopped")
     }
 
     public static func delete(_ instance: Instance) throws {

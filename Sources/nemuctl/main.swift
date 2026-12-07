@@ -110,7 +110,7 @@ case "boot":
 
 case "stop":
     guard let inst = find(args[0]) else { exit(1) }
-    Engine.stop(inst)
+    Engine.stop(inst) { phase in print(phase) }
     print("stopped \(inst.name)")
 
 case "delete":
