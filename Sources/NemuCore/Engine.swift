@@ -36,7 +36,7 @@ public enum Engine {
         systemImage: String = "system-images;android-36.1;google_apis_playstore;arm64-v8a",
         device: String = "medium_phone",
         cores: Int = 4,
-        memoryMB: Int = 4096,
+        memoryMB: Int = 3072,
         width: Int = 720,
         height: Int = 1600,
         dpi: Int = 320
