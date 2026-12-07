@@ -119,7 +119,8 @@ public enum Engine {
     // MARK: - Boot / stop
 
     @discardableResult
-    public static func boot(_ instance: Instance, headless: Bool = true) throws -> Int32 {
+    public static func boot(_ instance: Instance, headless: Bool = true,
+                            cold: Bool = false) throws -> Int32 {
         // NEMU_ENGINE_BIN lets the app boot with the locally built engine.
         let env = ProcessInfo.processInfo.environment
         let engineURL = env["NEMU_ENGINE_BIN"].map { URL(fileURLWithPath: $0) } ?? Sdk.emulator
@@ -147,8 +148,12 @@ public enum Engine {
             "-netdelay", "none",
             "-netspeed", "full",
             "-grpc", String(instance.grpcPort),
-            "-no-snapshot",
         ]
+        // Snapshots are enabled by default: the guest resumes from the last
+        // clean shutdown and saves again on the next stop.
+        if cold || ProcessInfo.processInfo.environment["NEMU_NO_SNAPSHOT"] == "1" {
+            args.append("-no-snapshot")
+        }
         if headless { args.append("-no-window") }
         // Audio shares the host device through QEMU's CoreAudio backend; the
         // guest goldfish audio device is enabled by hw.audioOutput/Input.

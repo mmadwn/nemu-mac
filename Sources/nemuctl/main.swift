@@ -17,7 +17,7 @@ func printUsage() {
 
       nemuctl list
       nemuctl create <name> [--cores N] [--ram MB] [--width W] [--height H] [--dpi D]
-      nemuctl boot <name> [--windowed] [--wait]
+      nemuctl boot <name> [--windowed] [--cold] [--wait]
       nemuctl stop <name>
       nemuctl delete <name>
       nemuctl status <name>
@@ -65,7 +65,8 @@ case "create":
 case "boot":
     guard let inst = find(args[0]) else { exit(1) }
     do {
-        let pid = try Engine.boot(inst, headless: !args.contains("--windowed"))
+        let pid = try Engine.boot(inst, headless: !args.contains("--windowed"),
+                                  cold: args.contains("--cold"))
         print("booted pid \(pid) on \(inst.serial)")
         if args.contains("--wait"), let adb = Engine.adb(inst) {
             print(adb.waitForBootBlocking() ? "ready" : "timeout")
