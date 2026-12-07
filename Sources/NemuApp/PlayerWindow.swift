@@ -17,6 +17,10 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate {
     private var intervals: [Double] = []
     private let statsLock = NSLock()
     private let collectStats = ProcessInfo.processInfo.environment["NEMU_STREAM_STATS"] != nil
+    private var activationObserver: NSObjectProtocol?
+    private lazy var adb = Engine.adb(instance)
+    private let rotationQueue = DispatchQueue(label: "nemu.player.rotation")
+    private var rotationTick = 0
 
     init(instance: Instance) {
         self.instance = instance
@@ -41,11 +45,16 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate {
             return
         }
         self.link = link
-        surface.onTouch = { [weak link] x, y, pressure in
-            link?.touch(x: x, y: y, pressure: pressure)
+        surface.onTouch = { [weak link] x, y, pressure, identifier in
+            link?.touch(x: x, y: y, pressure: pressure, identifier: identifier)
         }
         surface.onKey = { [weak link] code in
             link?.key(keyCode: code)
+        }
+        surface.keymap = Keymap.load(for: instance.avdName)
+        surface.onSaveKeymap = { [weak self] in
+            guard let self else { return }
+            self.surface.keymap.save(for: self.instance.avdName)
         }
         // Keep each row a multiple of 256 bytes so the mmap region can be
         // viewed as a Metal texture without copying.
@@ -69,6 +78,12 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate {
 
         fpsTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
             guard let self else { return }
+            if let window = self.window, window.isKeyWindow,
+               window.firstResponder !== self.surface {
+                window.makeFirstResponder(self.surface)
+            }
+            self.rotationTick += 1
+            if self.rotationTick % 3 == 0 { self.refreshDisplayRotation() }
             self.statsLock.lock()
             self.fps = self.frames
             self.frames = 0
@@ -99,16 +114,45 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate {
 
     required init?(coder: NSCoder) { fatalError() }
 
+    private func refreshDisplayRotation() {
+        guard let adb else { return }
+        rotationQueue.async { [weak self] in
+            guard let out = try? adb.shell("dumpsys window | grep -m1 'Display{#0'"),
+                  let match = out.range(of: "ROTATION_\\d+", options: .regularExpression) else {
+                return
+            }
+            let value = Int(out[match].dropFirst("ROTATION_".count)) ?? 0
+            DispatchQueue.main.async {
+                self?.surface.displayRotationHint = value
+            }
+        }
+    }
+
     func show() {
         window?.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
         window?.makeFirstResponder(surface)
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.window?.makeFirstResponder(self.surface)
+        }
+        activationObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.didBecomeActiveNotification,
+            object: nil, queue: .main) { [weak self] _ in
+                guard let self else { return }
+                self.window?.makeKeyAndOrderFront(nil)
+                self.window?.makeFirstResponder(self.surface)
+            }
     }
 
     func windowWillClose(_ notification: Notification) {
         onClose?()
         fpsTimer?.invalidate()
         fpsTimer = nil
+        if let activationObserver {
+            NotificationCenter.default.removeObserver(activationObserver)
+            self.activationObserver = nil
+        }
         surface.detach()
         link?.shutdown()
         link = nil
@@ -126,10 +170,19 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate {
 final class PlayerSurface: NSView {
     var deviceWidth = 720
     var deviceHeight = 1600
-    var onTouch: ((_ x: Int, _ y: Int, _ pressure: Int) -> Void)?
+    var onTouch: ((_ x: Int, _ y: Int, _ pressure: Int, _ identifier: Int32) -> Void)?
     var onKey: ((Int32) -> Void)?
+    var onSaveKeymap: (() -> Void)?
+    var displayRotationHint: Int?
+    var keymap = Keymap() {
+        didSet { overlay.keymap = keymap }
+    }
     private(set) var hasFrame = false
     private var dragging = false
+    private var pressedKeys = Set<String>()
+    private var stickActive = false
+    private var buttonPointerIDs: [String: Int32] = [:]
+    private lazy var overlay = KeymapOverlay(keymap: keymap)
     private let message = NSTextField(labelWithString: "connecting…")
 
     private let metalLayer = CAMetalLayer()
@@ -202,6 +255,8 @@ final class PlayerSurface: NSView {
             message.centerXAnchor.constraint(equalTo: centerXAnchor),
             message.centerYAnchor.constraint(equalTo: centerYAnchor),
         ])
+        overlay.frame = bounds
+        addSubview(overlay)
         registerForDraggedTypes([])
     }
 
@@ -363,7 +418,20 @@ final class PlayerSurface: NSView {
         let aspect = Double(frameHeight) / Double(max(frameWidth, 1))
         window.minSize = NSSize(width: 240, height: 120)
         let width: CGFloat = 700
-        window.setContentSize(NSSize(width: width, height: width * CGFloat(aspect)))
+        let visible = (window.screen ?? NSScreen.main)?.visibleFrame
+        let maxHeight = (visible?.height ?? 900) * 0.92
+        var height = width * CGFloat(aspect)
+        var contentWidth = width
+        if height > maxHeight {
+            height = maxHeight
+            contentWidth = height / CGFloat(aspect)
+        }
+        window.setContentSize(NSSize(width: contentWidth, height: height))
+        guard let visible else { return }
+        var frame = window.frame
+        frame.origin.x = min(max(frame.origin.x, visible.minX), visible.maxX - frame.width)
+        frame.origin.y = min(max(frame.origin.y, visible.minY), visible.maxY - frame.height)
+        window.setFrame(frame, display: true)
     }
 
     private func updateDrawableSize() {
@@ -409,28 +477,35 @@ final class PlayerSurface: NSView {
         guard a >= 0, a < 1, b >= 0, b < 1 else { return nil }
         let uvx = a, uvy = 1 - b
         guard uvx >= 0, uvx < 1, uvy >= 0, uvy < 1 else { return nil }
-        let x = Int((uvx * CGFloat(deviceWidth)).rounded())
-        let y = Int((uvy * CGFloat(deviceHeight)).rounded())
-        guard x >= 0, y >= 0, x < deviceWidth, y < deviceHeight else { return nil }
-        return (x, y)
+        return guestPoint(Double(uvx), Double(uvy))
     }
 
     override func mouseDown(with event: NSEvent) {
         dragging = true
-        if let (x, y) = mapped(event) { onTouch?(x, y, 1) }
+        if let (x, y) = mapped(event) { onTouch?(x, y, 1, 1) }
     }
 
     override func mouseDragged(with event: NSEvent) {
         guard dragging, let (x, y) = mapped(event) else { return }
-        onTouch?(x, y, 1)
+        onTouch?(x, y, 1, 1)
     }
 
     override func mouseUp(with event: NSEvent) {
         dragging = false
-        if let (x, y) = mapped(event) { onTouch?(x, y, 0) }
+        if let (x, y) = mapped(event) { onTouch?(x, y, 0, 1) }
     }
 
     override func keyDown(with event: NSEvent) {
+        debugInput("keyDown code=\(event.keyCode) name=\(Keymap.keyName(for: event) ?? "-") repeat=\(event.isARepeat)")
+        if event.modifierFlags.contains(.command),
+           Keymap.keyName(for: event) == "k" {
+            toggleKeymapEditor()
+            return
+        }
+        if !event.isARepeat, let name = Keymap.keyName(for: event),
+           handleMapping(name, down: true) {
+            return
+        }
         // A few useful hardware-key translations (evdev codes).
         let evdev: [UInt16: Int32] = [
             51: 158,   // delete -> back
@@ -445,5 +520,132 @@ final class PlayerSurface: NSView {
         ]
         if let code = evdev[event.keyCode] { onKey?(code); return }
         super.keyDown(with: event)
+    }
+
+    override func keyUp(with event: NSEvent) {
+        if let name = Keymap.keyName(for: event), handleMapping(name, down: false) {
+            return
+        }
+        super.keyUp(with: event)
+    }
+
+    /// Returns true when the key belongs to the keymap (and was consumed).
+    private func handleMapping(_ name: String, down: Bool) -> Bool {
+        if let stick = keymap.stick,
+           [stick.up, stick.down, stick.left, stick.right].contains(name) {
+            if down { pressedKeys.insert(name) } else { pressedKeys.remove(name) }
+            updateStick()
+            return true
+        }
+        if let index = keymap.buttons.firstIndex(where: { $0.key == name }) {
+            let button = keymap.buttons[index]
+            let identifier = Int32(100 + index)
+            let (x, y) = guestPoint(button.x, button.y)
+            if down {
+                guard buttonPointerIDs[name] == nil else { return true }
+                buttonPointerIDs[name] = identifier
+                onTouch?(x, y, 1, identifier)
+                debugInput("button \(button.label) down at \(x),\(y) id=\(identifier)")
+            } else if let id = buttonPointerIDs.removeValue(forKey: name) {
+                onTouch?(x, y, 0, id)
+                debugInput("button \(button.label) up at \(x),\(y) id=\(id)")
+            }
+            return true
+        }
+        return false
+    }
+
+    private func updateStick() {
+        guard let stick = keymap.stick else { return }
+        var dx = 0.0
+        var dy = 0.0
+        if pressedKeys.contains(stick.left) { dx -= 1 }
+        if pressedKeys.contains(stick.right) { dx += 1 }
+        if pressedKeys.contains(stick.up) { dy -= 1 }
+        if pressedKeys.contains(stick.down) { dy += 1 }
+        let length = (dx * dx + dy * dy).squareRoot()
+        let size = logicalSize
+        let cx = stick.x * Double(size.width)
+        let cy = stick.y * Double(size.height)
+        let radius = stick.radius * Double(min(size.width, size.height))
+        if length == 0 {
+            if stickActive {
+                stickActive = false
+                let (rx, ry) = rawPoint(logicalX: cx, logicalY: cy)
+                onTouch?(rx, ry, 0, 2)
+            }
+            return
+        }
+        let px = cx + dx / length * radius
+        let py = cy + dy / length * radius
+        let (rx, ry) = rawPoint(logicalX: px, logicalY: py)
+        stickActive = true
+        onTouch?(rx, ry, 1, 2)
+        debugInput("stick logical=\(Int(px.rounded())),\(Int(py.rounded())) raw=\(rx),\(ry) rot=\(displayRotation)")
+    }
+
+    private var displayRotation: Int {
+        if let displayRotationHint { return displayRotationHint }
+        lock.lock()
+        let rotation = latestFrame?.rotation ?? 0
+        lock.unlock()
+        let value = Int(rotation.rounded()) % 360
+        return value >= 0 ? value : value + 360
+    }
+
+    /// Logical (on-screen) display size: touches are rotated into the panel's
+    /// native portrait space by the guest, so mapping goes logical -> raw.
+    private var logicalSize: (width: Int, height: Int) {
+        let rotation = displayRotation
+        if rotation == 90 || rotation == 270 {
+            return (deviceHeight, deviceWidth)
+        }
+        return (deviceWidth, deviceHeight)
+    }
+
+    private func rawPoint(logicalX: Double, logicalY: Double) -> (Int, Int) {
+        let size = logicalSize
+        let lx = min(max(logicalX, 0), Double(size.width - 1))
+        let ly = min(max(logicalY, 0), Double(size.height - 1))
+        let rawWidth = Double(deviceWidth)
+        let rawHeight = Double(deviceHeight)
+        var rx = lx
+        var ry = ly
+        switch displayRotation {
+        case 90:
+            rx = rawWidth - ly
+            ry = lx
+        case 270:
+            rx = ly
+            ry = rawHeight - lx
+        case 180:
+            rx = rawWidth - lx
+            ry = rawHeight - ly
+        default:
+            break
+        }
+        rx = min(max(rx, 0), rawWidth - 1)
+        ry = min(max(ry, 0), rawHeight - 1)
+        return (Int(rx.rounded()), Int(ry.rounded()))
+    }
+
+    private func guestPoint(_ x: Double, _ y: Double) -> (Int, Int) {
+        let size = logicalSize
+        return rawPoint(logicalX: x * Double(size.width), logicalY: y * Double(size.height))
+    }
+
+    private func debugInput(_ text: String) {
+        guard ProcessInfo.processInfo.environment["NEMU_INPUT_DEBUG"] != nil else { return }
+        FileHandle.standardError.write((text + "\n").data(using: .utf8)!)
+    }
+
+    func toggleKeymapEditor() {
+        overlay.keymap = keymap
+        overlay.frame = bounds
+        overlay.isHidden.toggle()
+        debugInput("keymap editor hidden=\(overlay.isHidden) saveHandler=\(onSaveKeymap != nil)")
+        if overlay.isHidden { onSaveKeymap?() }
+        window?.makeFirstResponder(self)
+        needsDisplay = true
     }
 }

@@ -93,6 +93,9 @@ public final class EmulatorLink {
         var event = Android_Emulation_Control_TouchEvent()
         event.touches = [t]
         let call = client.sendTouch(event)
+        call.status.whenFailure { error in
+            NSLog("NemuGRPC touch failed: %@", String(describing: error))
+        }
         pendingTouchCalls.append(call)
         if pendingTouchCalls.count > 64 { pendingTouchCalls.removeFirst(pendingTouchCalls.count - 64) }
     }

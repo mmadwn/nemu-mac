@@ -59,15 +59,20 @@ public enum NemuPaths {
     public static let logs: URL = FileManager.default.homeDirectoryForCurrentUser
         .appendingPathComponent("Library/Logs/Nemu")
     public static var instances: URL { support.appendingPathComponent("instances.json") }
+    public static var keymaps: URL { support.appendingPathComponent("keymaps") }
     public static var avdRoot: URL { FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".android/avd") }
 
     public static func ensure() throws {
-        for dir in [support, logs] {
+        for dir in [support, logs, keymaps] {
             try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         }
     }
 
     public static func logFile(_ avd: String) -> URL {
         logs.appendingPathComponent("\(avd).log")
+    }
+
+    public static func keymapFile(_ avd: String) -> URL {
+        keymaps.appendingPathComponent("\(avd).json")
     }
 }
