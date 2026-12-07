@@ -116,6 +116,48 @@ public enum Engine {
         return instance
     }
 
+    /// Updates hardware settings for a stopped instance. Changes apply on the
+    /// next boot; any change invalidates the existing snapshot.
+    @discardableResult
+    public static func updateSettings(_ instance: Instance, cores: Int? = nil,
+                                      memoryMB: Int? = nil, width: Int? = nil,
+                                      height: Int? = nil, dpi: Int? = nil) throws -> Instance {
+        if instance.isRunning {
+            throw NemuError.failed("Stop \(instance.name) before changing hardware settings.")
+        }
+        if let cores, !(1...16).contains(cores) {
+            throw NemuError.failed("Cores must be between 1 and 16.")
+        }
+        if let memoryMB, !(1024...16384).contains(memoryMB) {
+            throw NemuError.failed("Memory must be between 1024 and 16384 MB.")
+        }
+        if let width, !(320...4096).contains(width) {
+            throw NemuError.failed("Width must be between 320 and 4096.")
+        }
+        if let height, !(320...4096).contains(height) {
+            throw NemuError.failed("Height must be between 320 and 4096.")
+        }
+        if let dpi, !(120...640).contains(dpi) {
+            throw NemuError.failed("DPI must be between 120 and 640.")
+        }
+
+        var cfg = try ConfigFile(contents: String(contentsOf: instance.configFile, encoding: .utf8))
+        var updated = instance
+        var changed = false
+        if let cores { cfg["hw.cpu.ncore"] = String(cores); updated.cores = cores; changed = true }
+        if let memoryMB { cfg["hw.ramSize"] = String(memoryMB); updated.memoryMB = memoryMB; changed = true }
+        if let width { cfg["hw.lcd.width"] = String(width); updated.width = width; changed = true }
+        if let height { cfg["hw.lcd.height"] = String(height); updated.height = height; changed = true }
+        if let dpi { cfg["hw.lcd.density"] = String(dpi); updated.dpi = dpi; changed = true }
+        guard changed else { return instance }
+
+        try cfg.write(to: instance.configFile)
+        // Hardware changes no longer match the saved device state.
+        try? FileManager.default.removeItem(at: instance.avdDir.appendingPathComponent("snapshots"))
+        InstanceStore.shared.upsert(updated)
+        return updated
+    }
+
     // MARK: - Boot / stop
 
     @discardableResult

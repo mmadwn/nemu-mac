@@ -17,6 +17,7 @@ func printUsage() {
 
       nemuctl list
       nemuctl create <name> [--cores N] [--ram MB] [--width W] [--height H] [--dpi D]
+      nemuctl config <name> [--cores N] [--ram MB] [--width W] [--height H] [--dpi D]
       nemuctl boot <name> [--windowed] [--cold] [--wait]
       nemuctl stop <name>
       nemuctl delete <name>
@@ -57,6 +58,22 @@ case "create":
             dpi: Int(option("--dpi") ?? "320") ?? 320
         )
         print("created \(inst.id) \(inst.name) (\(inst.avdName)), port \(inst.port)")
+    } catch {
+        FileHandle.standardError.write(Data("\(error.localizedDescription)\n".utf8))
+        exit(1)
+    }
+
+case "config":
+    guard let inst = find(args[0]) else { exit(1) }
+    do {
+        let updated = try Engine.updateSettings(
+            inst,
+            cores: option("--cores").flatMap { Int($0) },
+            memoryMB: option("--ram").flatMap { Int($0) },
+            width: option("--width").flatMap { Int($0) },
+            height: option("--height").flatMap { Int($0) },
+            dpi: option("--dpi").flatMap { Int($0) })
+        print("\(updated.name): \(updated.cores)c/\(updated.memoryMB)MB \(updated.width)x\(updated.height)@\(updated.dpi)")
     } catch {
         FileHandle.standardError.write(Data("\(error.localizedDescription)\n".utf8))
         exit(1)

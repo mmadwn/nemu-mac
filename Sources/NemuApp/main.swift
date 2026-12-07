@@ -106,7 +106,11 @@ final class MainController: NSObject, NSTableViewDataSource, NSTableViewDelegate
 
         let addButton = button("+", target: self, action: #selector(createInstance))
         addButton.widthAnchor.constraint(equalToConstant: 34).isActive = true
-        let leftButtons = NSStackView(views: [addButton, bootButton, deleteButton])
+        let settingsButton = button("Settings…", target: self, action: #selector(editSettings))
+        settingsButton.toolTip = "Hardware settings"
+        settingsButton.setAccessibilityLabel("Hardware settings")
+        addButton.setAccessibilityLabel("New instance")
+        let leftButtons = NSStackView(views: [addButton, settingsButton, bootButton, deleteButton])
         leftButtons.spacing = 6
         leftButtons.translatesAutoresizingMaskIntoConstraints = false
         left.addSubview(leftButtons)
@@ -305,6 +309,59 @@ final class MainController: NSObject, NSTableViewDataSource, NSTableViewDelegate
         }
     }
 
+    @objc func editSettings() {
+        guard let inst = selected else { return }
+        if inst.isRunning {
+            alert("Instance is running", "Stop \(inst.name) before changing hardware settings.")
+            return
+        }
+        func field(_ value: Int) -> NSTextField {
+            let f = NSTextField(string: String(value))
+            f.alignment = .right
+            f.widthAnchor.constraint(equalToConstant: 90).isActive = true
+            return f
+        }
+        let coresField = field(inst.cores)
+        let ramField = field(inst.memoryMB)
+        let widthField = field(inst.width)
+        let heightField = field(inst.height)
+        let dpiField = field(inst.dpi)
+        let grid = NSGridView(views: [
+            [NSTextField(labelWithString: "Cores"), coresField],
+            [NSTextField(labelWithString: "RAM (MB)"), ramField],
+            [NSTextField(labelWithString: "Width"), widthField],
+            [NSTextField(labelWithString: "Height"), heightField],
+            [NSTextField(labelWithString: "DPI"), dpiField],
+        ])
+        grid.rowSpacing = 6
+        grid.columnSpacing = 12
+        grid.frame = NSRect(x: 0, y: 0, width: 220, height: 140)
+
+        let dialog = NSAlert()
+        dialog.messageText = "\(inst.name) hardware"
+        dialog.informativeText = "Changes apply on the next boot and reset the saved snapshot."
+        dialog.accessoryView = grid
+        dialog.addButton(withTitle: "Apply")
+        dialog.addButton(withTitle: "Cancel")
+        guard dialog.runModal() == .alertFirstButtonReturn else { return }
+        do {
+            let updated = try Engine.updateSettings(
+                inst,
+                cores: Int(coresField.stringValue),
+                memoryMB: Int(ramField.stringValue),
+                width: Int(widthField.stringValue),
+                height: Int(heightField.stringValue),
+                dpi: Int(dpiField.stringValue))
+            refreshList()
+            if let row = instances.firstIndex(where: { $0.id == updated.id }) {
+                instanceTable.selectRowIndexes([row], byExtendingSelection: false)
+                select(updated)
+            }
+        } catch {
+            alert("Could not update settings", error.localizedDescription)
+        }
+    }
+
     @objc private func toggleBoot() {
         guard let inst = selected else { return }
         if inst.isRunning {
@@ -467,8 +524,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var controller: MainController?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        buildMenu()
         controller = MainController()
+        buildMenu()
+        if let menu = NSApp.mainMenu?.item(withTitle: "Instance")?.submenu,
+           let item = menu.item(withTitle: "Hardware Settings…") {
+            item.target = controller
+        }
         controller?.window.makeKeyAndOrderFront(nil)
         controller?.window.setContentSize(NSSize(width: 1020, height: 700))
         NSApp.activate(ignoringOtherApps: true)
@@ -493,6 +554,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         appMenu.addItem(withTitle: "About Nemu", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
         appMenu.addItem(.separator())
         appMenu.addItem(withTitle: "Quit Nemu", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        let instanceItem = NSMenuItem(title: "Instance", action: nil, keyEquivalent: "")
+        main.addItem(instanceItem)
+        let instanceMenu = NSMenu(title: "Instance")
+        let settingsItem = NSMenuItem(title: "Hardware Settings…",
+                                      action: #selector(MainController.editSettings), keyEquivalent: ",")
+        instanceMenu.addItem(settingsItem)
+        instanceItem.submenu = instanceMenu
         NSApp.mainMenu = main
 
         let editItem = NSMenuItem()
