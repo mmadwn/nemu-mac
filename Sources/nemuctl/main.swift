@@ -18,6 +18,8 @@ func printUsage() {
       nemuctl list
       nemuctl create <name> [--cores N] [--ram MB] [--width W] [--height H] [--dpi D]
       nemuctl config <name> [--cores N] [--ram MB] [--width W] [--height H] [--dpi D]
+                         [--preset 720p|1080p|1440p]
+      nemuctl presets
       nemuctl boot <name> [--windowed] [--cold] [--wait]
       nemuctl stop <name>
       nemuctl delete <name>
@@ -63,16 +65,29 @@ case "create":
         exit(1)
     }
 
+case "presets":
+    for preset in ResolutionPreset.all {
+        print("\(preset.name)\t\(preset.label)")
+    }
+
 case "config":
     guard let inst = find(args[0]) else { exit(1) }
+    var preset: ResolutionPreset?
+    if let wanted = option("--preset") {
+        guard let found = ResolutionPreset.named(wanted) else {
+            FileHandle.standardError.write(Data("Unknown preset \(wanted). Use nemuctl presets.\n".utf8))
+            exit(1)
+        }
+        preset = found
+    }
     do {
         let updated = try Engine.updateSettings(
             inst,
             cores: option("--cores").flatMap { Int($0) },
             memoryMB: option("--ram").flatMap { Int($0) },
-            width: option("--width").flatMap { Int($0) },
-            height: option("--height").flatMap { Int($0) },
-            dpi: option("--dpi").flatMap { Int($0) })
+            width: option("--width").flatMap { Int($0) } ?? preset?.width,
+            height: option("--height").flatMap { Int($0) } ?? preset?.height,
+            dpi: option("--dpi").flatMap { Int($0) } ?? preset?.dpi)
         print("\(updated.name): \(updated.cores)c/\(updated.memoryMB)MB \(updated.width)x\(updated.height)@\(updated.dpi)")
     } catch {
         FileHandle.standardError.write(Data("\(error.localizedDescription)\n".utf8))

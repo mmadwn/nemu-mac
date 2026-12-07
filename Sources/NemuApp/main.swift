@@ -309,6 +309,17 @@ final class MainController: NSObject, NSTableViewDataSource, NSTableViewDelegate
         }
     }
 
+    @objc private func presetChanged(_ sender: NSPopUpButton) {
+        let index = sender.indexOfSelectedItem - 1
+        guard index >= 0, index < ResolutionPreset.all.count, settingsFields.count == 5 else {
+            return
+        }
+        let preset = ResolutionPreset.all[index]
+        settingsFields[2].stringValue = String(preset.width)
+        settingsFields[3].stringValue = String(preset.height)
+        settingsFields[4].stringValue = String(preset.dpi)
+    }
+
     @objc func editSettings() {
         guard let inst = selected else { return }
         if inst.isRunning {
@@ -326,7 +337,26 @@ final class MainController: NSObject, NSTableViewDataSource, NSTableViewDelegate
         let widthField = field(inst.width)
         let heightField = field(inst.height)
         let dpiField = field(inst.dpi)
+        settingsFields = [coresField, ramField, widthField, heightField, dpiField]
+        defer { settingsFields = [] }
+
+        let presetPopup = NSPopUpButton(frame: .zero, pullsDown: false)
+        presetPopup.addItem(withTitle: "Custom")
+        for preset in ResolutionPreset.all {
+            presetPopup.addItem(withTitle: preset.label)
+        }
+        if let index = ResolutionPreset.all.firstIndex(where: {
+            $0.width == inst.width && $0.height == inst.height && $0.dpi == inst.dpi
+        }) {
+            presetPopup.selectItem(at: index + 1)
+        } else {
+            presetPopup.selectItem(at: 0)
+        }
+        presetPopup.target = self
+        presetPopup.action = #selector(presetChanged(_:))
+
         let grid = NSGridView(views: [
+            [NSTextField(labelWithString: "Preset"), presetPopup],
             [NSTextField(labelWithString: "Cores"), coresField],
             [NSTextField(labelWithString: "RAM (MB)"), ramField],
             [NSTextField(labelWithString: "Width"), widthField],
@@ -335,7 +365,7 @@ final class MainController: NSObject, NSTableViewDataSource, NSTableViewDelegate
         ])
         grid.rowSpacing = 6
         grid.columnSpacing = 12
-        grid.frame = NSRect(x: 0, y: 0, width: 220, height: 140)
+        grid.frame = NSRect(x: 0, y: 0, width: 260, height: 170)
 
         let dialog = NSAlert()
         dialog.messageText = "\(inst.name) hardware"
@@ -446,6 +476,7 @@ final class MainController: NSObject, NSTableViewDataSource, NSTableViewDelegate
     }
 
     private var players: [String: PlayerWindowController] = [:]
+    private var settingsFields: [NSTextField] = []
 
     @objc private func showPlayer() {
         guard let inst = selected else {

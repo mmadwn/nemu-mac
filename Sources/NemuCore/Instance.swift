@@ -24,6 +24,39 @@ public struct Instance: Codable, Identifiable, Sendable {
     public var logFile: URL { NemuPaths.logFile(avdName) }
 }
 
+
+/// Named display configurations for instance hardware settings.
+public struct ResolutionPreset: Sendable {
+    public let name: String
+    public let width: Int
+    public let height: Int
+    public let dpi: Int
+
+    public var label: String { "\(name) (\(width)x\(height) @ \(dpi))" }
+
+    public init(name: String, width: Int, height: Int, dpi: Int) {
+        self.name = name
+        self.width = width
+        self.height = height
+        self.dpi = dpi
+    }
+
+    public static let all: [ResolutionPreset] = [
+        ResolutionPreset(name: "720p", width: 720, height: 1600, dpi: 320),
+        ResolutionPreset(name: "1080p", width: 1080, height: 1920, dpi: 440),
+        ResolutionPreset(name: "1440p", width: 1440, height: 2560, dpi: 560),
+    ]
+
+    public static func named(_ value: String) -> ResolutionPreset? {
+        let needle = value.lowercased()
+        return all.first { preset in
+            preset.name.lowercased() == needle ||
+            preset.label.lowercased() == needle ||
+            preset.label.lowercased().hasPrefix(needle)
+        }
+    }
+}
+
 public final class InstanceStore {
     public static let shared = InstanceStore()
     private let lock = NSLock()
