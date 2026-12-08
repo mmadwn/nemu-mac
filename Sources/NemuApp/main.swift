@@ -76,6 +76,8 @@ final class MainController: NSObject, NSTableViewDataSource, NSTableViewDelegate
     private var opStartedAt: Date?
     private var opPhase = ""
     private var statusHoldUntil: Date?
+    private let cancelLock = NSLock()
+    private var stopCancelRequested = false
     private var timer: Timer?
     private var tick = 0
 
@@ -458,22 +460,40 @@ final class MainController: NSObject, NSTableViewDataSource, NSTableViewDelegate
         deleteButton.isEnabled = true
     }
 
+    private func requestStopCancel() {
+        cancelLock.lock()
+        stopCancelRequested = true
+        cancelLock.unlock()
+    }
+
+    private func shouldCancelStop() -> Bool {
+        cancelLock.lock()
+        defer { cancelLock.unlock() }
+        return stopCancelRequested
+    }
+
     private func startStop(_ inst: Instance) {
         uiDebug("startStop \(inst.name)")
+        cancelLock.lock()
+        stopCancelRequested = false
+        cancelLock.unlock()
         stoppingId = inst.id
         stopStartedAt = Date()
         stopPhase = "stopping"
-        bootButton.isEnabled = false
-        bootButton.title = "Stopping…"
+        bootButton.isEnabled = true
+        bootButton.title = "Cancel"
+        bootButton.toolTip = "Cancel the shutdown and discard the snapshot"
         statusLabel.stringValue = "stopping"
         startSpinner()
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            Engine.stop(inst) { phase in
+            Engine.stop(inst, progress: { phase in
                 DispatchQueue.main.async {
                     guard let self, self.stoppingId == inst.id else { return }
                     self.stopPhase = phase
                 }
-            }
+            }, shouldCancel: { [weak self] in
+                self?.shouldCancelStop() ?? false
+            })
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.stoppingId = nil
@@ -481,6 +501,7 @@ final class MainController: NSObject, NSTableViewDataSource, NSTableViewDelegate
                 self.stopSpinner()
                 self.bootButton.isEnabled = true
                 self.bootButton.title = "Boot"
+                self.bootButton.toolTip = nil
                 self.statusLabel.stringValue = "stopped"
                 self.refreshList()
                 if let live = InstanceStore.shared.get(inst.id) {
@@ -495,7 +516,14 @@ final class MainController: NSObject, NSTableViewDataSource, NSTableViewDelegate
         uiDebug("toggleBoot selected=\(selected?.name ?? "nil") stopping=\(stoppingId ?? "nil")")
         guard let selected else { return }
         let inst = Engine.refresh(selected)
-        if stoppingId != nil || activeOp != nil { return }
+        if stoppingId != nil {
+            requestStopCancel()
+            statusLabel.stringValue = "cancelling…"
+            bootButton.isEnabled = false
+            bootButton.title = "Cancelling…"
+            return
+        }
+        if activeOp != nil { return }
         if inst.isRunning {
             startStop(inst)
             return

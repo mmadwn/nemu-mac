@@ -292,7 +292,8 @@ public enum Engine {
     }
 
     public static func stop(_ instance: Instance, progress: ((String) -> Void)? = nil,
-                            discardState: Bool = false) {
+                            discardState: Bool = false,
+                            shouldCancel: (() -> Bool)? = nil) {
         let logPath = instance.logFile.path
         let startSize = (try? FileManager.default.attributesOfItem(atPath: logPath)[.size] as? Int) ?? 0
         var logOffset = startSize
@@ -352,21 +353,42 @@ public enum Engine {
                 // A graceful stop also writes the quick boot snapshot (RAM +
                 // disk metadata). Saving can take well over 15 s for a 3-4 GB
                 // guest, so give it up to a minute before escalating.
+                var cancelled = false
                 for _ in 0..<240 {
                     if !pidAlive(pid) { break }
+                    if shouldCancel?() == true { cancelled = true; break }
                     scanLog()
                     usleep(250_000)
                 }
-                if pidAlive(pid) { kill(pid, SIGTERM) }
-                for _ in 0..<120 {
-                    if !pidAlive(pid) { break }
-                    scanLog()
-                    usleep(250_000)
-                }
-                if pidAlive(pid) {
-                    report("forcing shutdown")
+                if cancelled {
+                    report("cancelling")
                     kill(pid, SIGKILL)
                     forced = true
+                    for _ in 0..<40 {
+                        if !pidAlive(pid) { break }
+                        usleep(250_000)
+                    }
+                } else if pidAlive(pid) {
+                    kill(pid, SIGTERM)
+                    for _ in 0..<120 {
+                        if !pidAlive(pid) { break }
+                        if shouldCancel?() == true { cancelled = true; break }
+                        scanLog()
+                        usleep(250_000)
+                    }
+                    if cancelled {
+                        report("cancelling")
+                        kill(pid, SIGKILL)
+                        forced = true
+                        for _ in 0..<40 {
+                            if !pidAlive(pid) { break }
+                            usleep(250_000)
+                        }
+                    } else if pidAlive(pid) {
+                        report("forcing shutdown")
+                        kill(pid, SIGKILL)
+                        forced = true
+                    }
                 }
             }
         }
