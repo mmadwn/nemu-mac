@@ -21,6 +21,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate {
     private lazy var adb = Engine.adb(instance)
     private let rotationQueue = DispatchQueue(label: "nemu.player.rotation")
     private var rotationTick = 0
+    private var fullscreenButton: NSButton?
 
     init(instance: Instance) {
         self.instance = instance
@@ -37,6 +38,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate {
         super.init(window: window)
         window.delegate = self
         window.contentView = surface
+        installFullscreenButton(on: window)
         surface.deviceWidth = instance.width
         surface.deviceHeight = instance.height
         surface.onToggleFullscreen = { [weak self] in self?.toggleFullscreen() }
@@ -117,6 +119,56 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate {
     }
 
     required init?(coder: NSCoder) { fatalError() }
+
+    private func installFullscreenButton(on window: NSWindow) {
+        let button = NSButton()
+        button.image = NSImage(systemSymbolName: "arrow.up.left.and.arrow.down.right",
+                               accessibilityDescription: "Fullscreen")
+        button.imagePosition = .imageOnly
+        button.isBordered = false
+        button.bezelStyle = .regularSquare
+        button.target = self
+        button.action = #selector(toggleFullscreenAction)
+        button.toolTip = "Fullscreen (⌃⌘F)"
+        button.setAccessibilityLabel("Fullscreen")
+        button.translatesAutoresizingMaskIntoConstraints = false
+        let holder = NSView(frame: NSRect(x: 0, y: 0, width: 36, height: 28))
+        holder.addSubview(button)
+        NSLayoutConstraint.activate([
+            button.centerXAnchor.constraint(equalTo: holder.centerXAnchor),
+            button.centerYAnchor.constraint(equalTo: holder.centerYAnchor),
+            button.widthAnchor.constraint(equalToConstant: 24),
+            button.heightAnchor.constraint(equalToConstant: 22),
+        ])
+        let accessory = NSTitlebarAccessoryViewController()
+        accessory.layoutAttribute = .right
+        accessory.view = holder
+        window.addTitlebarAccessoryViewController(accessory)
+        fullscreenButton = button
+    }
+
+    @objc private func toggleFullscreenAction() {
+        toggleFullscreen()
+    }
+
+    private func updateFullscreenButton(_ fullscreen: Bool) {
+        fullscreenButton?.image = NSImage(
+            systemSymbolName: fullscreen ? "arrow.down.right.and.arrow.up.left"
+                                         : "arrow.up.left.and.arrow.down.right",
+            accessibilityDescription: fullscreen ? "Exit Fullscreen" : "Fullscreen")
+        fullscreenButton?.setAccessibilityLabel(fullscreen ? "Exit Fullscreen" : "Fullscreen")
+        fullscreenButton?.toolTip = fullscreen ? "Exit fullscreen (Esc)" : "Fullscreen (⌃⌘F)"
+    }
+
+    func windowDidEnterFullScreen(_ notification: Notification) {
+        updateFullscreenButton(true)
+        window?.makeFirstResponder(surface)
+    }
+
+    func windowDidExitFullScreen(_ notification: Notification) {
+        updateFullscreenButton(false)
+        window?.makeFirstResponder(surface)
+    }
 
     func toggleFullscreen() {
         window?.toggleFullScreen(nil)
@@ -272,9 +324,6 @@ final class PlayerSurface: NSView {
 
     required init?(coder: NSCoder) { fatalError() }
 
-    func toggleFullscreen() {
-        window?.toggleFullScreen(nil)
-    }
 
     override var acceptsFirstResponder: Bool { true }
     override var isOpaque: Bool { true }
