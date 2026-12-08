@@ -291,7 +291,8 @@ public enum Engine {
         runningEnginePid(avdName) != nil
     }
 
-    public static func stop(_ instance: Instance, progress: ((String) -> Void)? = nil) {
+    public static func stop(_ instance: Instance, progress: ((String) -> Void)? = nil,
+                            discardState: Bool = false) {
         let logPath = instance.logFile.path
         let startSize = (try? FileManager.default.attributesOfItem(atPath: logPath)[.size] as? Int) ?? 0
         var logOffset = startSize
@@ -317,41 +318,59 @@ public enum Engine {
             } catch {}
         }
 
-        if let adb = Adb(serial: instance.serial) {
-            // Flush the guest filesystem before shutdown so installs survive
-            // even if the snapshot save is interrupted.
-            _ = try? adb.shell("sync")
-            report("flushing disk")
-            adb.kill()
-        }
-        report("waiting for shutdown")
         var pid = instance.lastPid
         if !pidAlive(pid), let live = runningEnginePid(instance.avdName) {
             pid = live
         }
         var forced = false
-        if pidAlive(pid) {
-            // A graceful stop also writes the quick boot snapshot (RAM + disk
-            // metadata). Saving can take well over 15 s for a 3-4 GB guest, so
-            // give it up to a minute before escalating; killing mid-save can
-            // leave the qcow2/snapshot inconsistent and lose recent installs.
-            for _ in 0..<240 {
-                if !pidAlive(pid) { break }
-                scanLog()
-                usleep(250_000)
-            }
-            if pidAlive(pid) { kill(pid, SIGTERM) }
-            for _ in 0..<120 {
-                if !pidAlive(pid) { break }
-                scanLog()
-                usleep(250_000)
+
+        if discardState {
+            // Deleting the instance: skip the snapshot write it would never
+            // load, and kill only after the guest filesystem is flushed.
+            report("discarding state")
+            if let adb = Adb(serial: instance.serial) {
+                _ = try? adb.shell("sync")
             }
             if pidAlive(pid) {
-                report("forcing shutdown")
                 kill(pid, SIGKILL)
+                for _ in 0..<40 {
+                    if !pidAlive(pid) { break }
+                    usleep(250_000)
+                }
                 forced = true
             }
+        } else {
+            if let adb = Adb(serial: instance.serial) {
+                // Flush the guest filesystem before shutdown so installs
+                // survive even if the snapshot save is interrupted.
+                _ = try? adb.shell("sync")
+                report("flushing disk")
+                adb.kill()
+            }
+            report("waiting for shutdown")
+            if pidAlive(pid) {
+                // A graceful stop also writes the quick boot snapshot (RAM +
+                // disk metadata). Saving can take well over 15 s for a 3-4 GB
+                // guest, so give it up to a minute before escalating.
+                for _ in 0..<240 {
+                    if !pidAlive(pid) { break }
+                    scanLog()
+                    usleep(250_000)
+                }
+                if pidAlive(pid) { kill(pid, SIGTERM) }
+                for _ in 0..<120 {
+                    if !pidAlive(pid) { break }
+                    scanLog()
+                    usleep(250_000)
+                }
+                if pidAlive(pid) {
+                    report("forcing shutdown")
+                    kill(pid, SIGKILL)
+                    forced = true
+                }
+            }
         }
+
         if forced {
             // A snapshot killed mid-write must not be restored next boot.
             try? FileManager.default.removeItem(at: instance.avdDir.appendingPathComponent("snapshots"))
@@ -365,12 +384,14 @@ public enum Engine {
         report("stopped")
     }
 
-    public static func delete(_ instance: Instance) throws {
-        stop(instance)
+    public static func delete(_ instance: Instance, progress: ((String) -> Void)? = nil) throws {
+        stop(instance, progress: progress, discardState: true)
+        progress?("removing files")
         try? FileManager.default.removeItem(at: instance.avdDir)
         try? FileManager.default.removeItem(at: instance.avdIni)
         try? FileManager.default.removeItem(at: instance.logFile)
         InstanceStore.shared.remove(instance.id)
+        progress?("deleted")
     }
 
     // MARK: - Convenience

@@ -72,6 +72,10 @@ final class MainController: NSObject, NSTableViewDataSource, NSTableViewDelegate
     private var stoppingId: String?
     private var stopStartedAt: Date?
     private var stopPhase = "stopping"
+    private var activeOp: String?
+    private var opStartedAt: Date?
+    private var opPhase = ""
+    private var statusHoldUntil: Date?
     private var timer: Timer?
     private var tick = 0
 
@@ -299,6 +303,13 @@ final class MainController: NSObject, NSTableViewDataSource, NSTableViewDelegate
         if stoppingId != inst.id {
             bootButton.title = inst.isRunning ? "Stop" : "Boot"
         }
+        apps = []
+        appsTable.reloadData()
+        preview.image = nil
+        if !inst.isRunning {
+            statusLabel.stringValue = "stopped"
+            return
+        }
         refreshAppsIfBooted(inst)
         refreshPreview(inst)
     }
@@ -423,6 +434,30 @@ final class MainController: NSObject, NSTableViewDataSource, NSTableViewDelegate
         FileHandle.standardError.write((text + "\n").data(using: .utf8)!)
     }
 
+    private func setStatus(_ text: String, hold: TimeInterval = 0) {
+        statusLabel.stringValue = text
+        statusHoldUntil = hold > 0 ? Date().addingTimeInterval(hold) : nil
+    }
+
+    private func startOperation(_ name: String) {
+        activeOp = name
+        opStartedAt = Date()
+        opPhase = name
+        bootButton.isEnabled = false
+        installButton.isEnabled = false
+        deleteButton.isEnabled = false
+        startSpinner()
+        statusLabel.stringValue = name
+    }
+
+    private func finishOperation() {
+        activeOp = nil
+        stopSpinner()
+        bootButton.isEnabled = true
+        installButton.isEnabled = true
+        deleteButton.isEnabled = true
+    }
+
     private func startStop(_ inst: Instance) {
         uiDebug("startStop \(inst.name)")
         stoppingId = inst.id
@@ -460,7 +495,7 @@ final class MainController: NSObject, NSTableViewDataSource, NSTableViewDelegate
         uiDebug("toggleBoot selected=\(selected?.name ?? "nil") stopping=\(stoppingId ?? "nil")")
         guard let selected else { return }
         let inst = Engine.refresh(selected)
-        if stoppingId != nil { return }
+        if stoppingId != nil || activeOp != nil { return }
         if inst.isRunning {
             startStop(inst)
             return
@@ -495,14 +530,29 @@ final class MainController: NSObject, NSTableViewDataSource, NSTableViewDelegate
         alert.addButton(withTitle: "Delete")
         alert.addButton(withTitle: "Cancel")
         if alert.runModal() == .alertFirstButtonReturn {
-            try? Engine.delete(inst)
-            selected = nil
-            nameLabel.stringValue = "No instance"
-            statusLabel.stringValue = "—"
-            preview.image = nil
-            apps = []
-            appsTable.reloadData()
-            refreshList()
+            guard activeOp == nil, stoppingId == nil else { return }
+            uiDebug("delete \(inst.name)")
+            startOperation("deleting \(inst.name)")
+            let name = inst.name
+            DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+                try? Engine.delete(inst) { phase in
+                    DispatchQueue.main.async {
+                        guard let self, self.activeOp == "deleting \(name)" else { return }
+                        self.opPhase = phase
+                    }
+                }
+                DispatchQueue.main.async {
+                    guard let self else { return }
+                    self.finishOperation()
+                    self.selected = nil
+                    self.nameLabel.stringValue = "No instance"
+                    self.setStatus("deleted \(name)", hold: 4)
+                    self.preview.image = nil
+                    self.apps = []
+                    self.appsTable.reloadData()
+                    self.refreshList()
+                }
+            }
         }
     }
 
@@ -522,11 +572,17 @@ final class MainController: NSObject, NSTableViewDataSource, NSTableViewDelegate
             alert("Not an APK", url.lastPathComponent)
             return
         }
-        statusLabel.stringValue = "installing \(url.lastPathComponent)…"
+        guard activeOp == nil, stoppingId == nil else { return }
+        uiDebug("install \(url.lastPathComponent)")
+        startOperation("installing \(url.lastPathComponent)")
         queue.async {
             let result = (try? adb.install(apk: url))?.combined ?? "install failed"
             DispatchQueue.main.async {
-                self.statusLabel.stringValue = result
+                self.finishOperation()
+                let text = result.contains("Success")
+                    ? "installed \(url.lastPathComponent)"
+                    : result.trimmingCharacters(in: .whitespacesAndNewlines)
+                self.setStatus(text, hold: 4)
                 self.refreshAppsIfBooted(inst)
             }
         }
@@ -576,6 +632,11 @@ final class MainController: NSObject, NSTableViewDataSource, NSTableViewDelegate
         tick += 1
         if tick % 5 == 0 { instanceTable.reloadData() }
         guard let inst = selected else { return }
+        if activeOp != nil {
+            let elapsed = Int(Date().timeIntervalSince(opStartedAt ?? Date()))
+            statusLabel.stringValue = "\(opPhase) · \(elapsed)s"
+            return
+        }
         if stoppingId == inst.id {
             let elapsed = Int(Date().timeIntervalSince(stopStartedAt ?? Date()))
             statusLabel.stringValue = "\(stopPhase) · \(elapsed)s"
@@ -595,7 +656,9 @@ final class MainController: NSObject, NSTableViewDataSource, NSTableViewDelegate
             DispatchQueue.main.async {
                 self.apps = pkgs
                 self.appsTable.reloadData()
-                self.statusLabel.stringValue = "running · \(inst.serial) · \(pkgs.count) apps"
+                if self.statusHoldUntil.map({ Date() < $0 }) != true {
+                    self.statusLabel.stringValue = "running · \(inst.serial) · \(pkgs.count) apps"
+                }
             }
         }
     }
@@ -608,7 +671,9 @@ final class MainController: NSObject, NSTableViewDataSource, NSTableViewDelegate
             DispatchQueue.main.async {
                 if let data, let image = NSImage(data: data) {
                     self.preview.image = image
-                    self.statusLabel.stringValue = "running · \(inst.serial) · \(inst.width)×\(inst.height)"
+                    if self.statusHoldUntil.map({ Date() < $0 }) != true {
+                        self.statusLabel.stringValue = "running · \(inst.serial) · \(inst.width)×\(inst.height)"
+                    }
                 }
                 self.previewBusy = false
             }
