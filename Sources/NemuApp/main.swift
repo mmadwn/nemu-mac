@@ -77,6 +77,10 @@ final class MainController: NSObject, NSTableViewDataSource, NSTableViewDelegate
     private var stoppingId: String?
     private var stopStartedAt: Date?
     private var lastTrash: Engine.TrashRecord?
+    private var undoTimer: Timer?
+    private var undoSeconds: TimeInterval {
+        ProcessInfo.processInfo.environment["NEMU_UNDO_SECONDS"].flatMap(Double.init) ?? 60
+    }
     private var stopPhase = "stopping"
     private var activeOp: String?
     private var opStartedAt: Date?
@@ -456,6 +460,7 @@ final class MainController: NSObject, NSTableViewDataSource, NSTableViewDelegate
         bootButton.isEnabled = false
         installButton.isEnabled = false
         deleteButton.isEnabled = false
+        undoButton.isEnabled = false
         startSpinner()
         statusLabel.stringValue = name
     }
@@ -466,6 +471,15 @@ final class MainController: NSObject, NSTableViewDataSource, NSTableViewDelegate
         bootButton.isEnabled = true
         installButton.isEnabled = true
         deleteButton.isEnabled = true
+        undoButton.isEnabled = lastTrash != nil
+    }
+
+    private func clearUndo() {
+        undoTimer?.invalidate()
+        undoTimer = nil
+        lastTrash = nil
+        undoButton.isHidden = true
+        undoButton.isEnabled = false
     }
 
     private func requestStopCancel() {
@@ -581,12 +595,13 @@ final class MainController: NSObject, NSTableViewDataSource, NSTableViewDelegate
         guard let inst = selected else { return }
         let alert = NSAlert()
         alert.messageText = "Delete \(inst.name)?"
-        alert.informativeText = "This removes the AVD and all installed apps."
+        alert.informativeText = "Its disk moves to the Trash, and Undo restores it for a minute."
         alert.addButton(withTitle: "Delete")
         alert.addButton(withTitle: "Cancel")
         if alert.runModal() == .alertFirstButtonReturn {
             guard activeOp == nil, stoppingId == nil else { return }
             uiDebug("delete \(inst.name)")
+            clearUndo()
             startOperation("deleting \(inst.name)")
             deleteCancelLock.lock()
             deleteCancelRequested = false
@@ -600,7 +615,7 @@ final class MainController: NSObject, NSTableViewDataSource, NSTableViewDelegate
                     DispatchQueue.main.async {
                         guard let self, self.activeOp == "deleting \(name)" else { return }
                         self.opPhase = phase
-                        if phase == "removing files" || phase == "deleted" {
+                        if phase == "moving to Trash" || phase == "deleted" {
                             self.bootButton.isEnabled = false
                             self.bootButton.title = "Deleting…"
                             self.bootButton.toolTip = nil
@@ -618,6 +633,10 @@ final class MainController: NSObject, NSTableViewDataSource, NSTableViewDelegate
                         self.undoButton.isHidden = false
                         self.undoButton.isEnabled = true
                         self.undoButton.toolTip = "Restore \(name) from the Trash"
+                        self.undoTimer?.invalidate()
+                        self.undoTimer = Timer.scheduledTimer(withTimeInterval: self.undoSeconds, repeats: false) { [weak self] _ in
+                            self?.clearUndo()
+                        }
                         self.selected = nil
                         self.nameLabel.stringValue = "No instance"
                         self.setStatus("deleted \(name)", hold: 4)
@@ -647,8 +666,7 @@ final class MainController: NSObject, NSTableViewDataSource, NSTableViewDelegate
             DispatchQueue.main.async {
                 guard let self else { return }
                 if restored {
-                    self.lastTrash = nil
-                    self.undoButton.isHidden = true
+                    self.clearUndo()
                     self.refreshList()
                     if let live = InstanceStore.shared.get(record.instance.id) {
                         self.select(live)
