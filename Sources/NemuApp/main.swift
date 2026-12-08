@@ -53,6 +53,17 @@ final class MainController: NSObject, NSTableViewDataSource, NSTableViewDelegate
     private lazy var installButton = button("Install APK…", target: self, action: #selector(installAPK))
     private lazy var playerButton = button("Player", target: self, action: #selector(showPlayer))
     private lazy var deleteButton = button("Delete", target: self, action: #selector(deleteInstance))
+    private lazy var spinner: NSProgressIndicator = {
+        let indicator = NSProgressIndicator()
+        indicator.style = .spinning
+        indicator.controlSize = .small
+        indicator.isDisplayedWhenStopped = false
+        indicator.isHidden = true
+        indicator.translatesAutoresizingMaskIntoConstraints = false
+        indicator.widthAnchor.constraint(equalToConstant: 16).isActive = true
+        indicator.heightAnchor.constraint(equalToConstant: 16).isActive = true
+        return indicator
+    }()
 
     private var selected: Instance?
     private var apps: [String] = []
@@ -113,7 +124,7 @@ final class MainController: NSObject, NSTableViewDataSource, NSTableViewDelegate
         settingsButton.toolTip = "Hardware settings"
         settingsButton.setAccessibilityLabel("Hardware settings")
         addButton.setAccessibilityLabel("New instance")
-        let leftButtons = NSStackView(views: [addButton, settingsButton, bootButton, deleteButton])
+        let leftButtons = NSStackView(views: [addButton, settingsButton, spinner, bootButton, deleteButton])
         leftButtons.spacing = 6
         leftButtons.translatesAutoresizingMaskIntoConstraints = false
         left.addSubview(leftButtons)
@@ -397,13 +408,30 @@ final class MainController: NSObject, NSTableViewDataSource, NSTableViewDelegate
         }
     }
 
+    private func startSpinner() {
+        spinner.isHidden = false
+        spinner.startAnimation(nil)
+    }
+
+    private func stopSpinner() {
+        spinner.stopAnimation(nil)
+        spinner.isHidden = true
+    }
+
+    private func uiDebug(_ text: String) {
+        guard ProcessInfo.processInfo.environment["NEMU_UI_DEBUG"] != nil else { return }
+        FileHandle.standardError.write((text + "\n").data(using: .utf8)!)
+    }
+
     private func startStop(_ inst: Instance) {
+        uiDebug("startStop \(inst.name)")
         stoppingId = inst.id
         stopStartedAt = Date()
         stopPhase = "stopping"
         bootButton.isEnabled = false
         bootButton.title = "Stopping…"
         statusLabel.stringValue = "stopping"
+        startSpinner()
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             Engine.stop(inst) { phase in
                 DispatchQueue.main.async {
@@ -415,6 +443,7 @@ final class MainController: NSObject, NSTableViewDataSource, NSTableViewDelegate
                 guard let self else { return }
                 self.stoppingId = nil
                 self.stopStartedAt = nil
+                self.stopSpinner()
                 self.bootButton.isEnabled = true
                 self.bootButton.title = "Boot"
                 self.statusLabel.stringValue = "stopped"
@@ -428,13 +457,16 @@ final class MainController: NSObject, NSTableViewDataSource, NSTableViewDelegate
     }
 
     @objc private func toggleBoot() {
-        guard let inst = selected else { return }
+        uiDebug("toggleBoot selected=\(selected?.name ?? "nil") stopping=\(stoppingId ?? "nil")")
+        guard let selected else { return }
+        let inst = Engine.refresh(selected)
         if stoppingId != nil { return }
         if inst.isRunning {
             startStop(inst)
             return
         }
         do {
+            startSpinner()
             _ = try Engine.boot(inst)
             bootButton.title = "Stop"
             statusLabel.stringValue = "booting…"
@@ -443,12 +475,14 @@ final class MainController: NSObject, NSTableViewDataSource, NSTableViewDelegate
                 let adb = Adb(serial: adbSerial)
                 let ok = adb?.waitForBootBlocking(timeout: 240) ?? false
                 DispatchQueue.main.async {
+                    self.stopSpinner()
                     self.statusLabel.stringValue = ok ? "running · \(inst.serial)" : "boot timeout"
                     self.refreshAppsIfBooted(inst)
                     self.refreshPreview(inst)
                 }
             }
         } catch {
+            stopSpinner()
             alert("Boot failed", error.localizedDescription)
         }
     }
@@ -521,6 +555,7 @@ final class MainController: NSObject, NSTableViewDataSource, NSTableViewDelegate
     }
 
     func openPlayer(_ inst: Instance) {
+        let inst = Engine.refresh(inst)
         guard inst.isRunning else {
             alert("Not running", "Boot \(inst.name) first.")
             return
@@ -546,7 +581,7 @@ final class MainController: NSObject, NSTableViewDataSource, NSTableViewDelegate
             statusLabel.stringValue = "\(stopPhase) · \(elapsed)s"
             return
         }
-        let live = InstanceStore.shared.get(inst.id) ?? inst
+        var live = Engine.refresh(InstanceStore.shared.get(inst.id) ?? inst)
         if live.isRunning != inst.isRunning { bootButton.title = live.isRunning ? "Stop" : "Boot" }
         if live.isRunning && tick % 3 == 0 { refreshPreview(live) }
         if live.isRunning && tick % 15 == 0 { refreshAppsIfBooted(live) }

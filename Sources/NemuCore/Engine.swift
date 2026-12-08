@@ -273,10 +273,22 @@ public enum Engine {
         return pid
     }
 
-    static func avdProcessRunning(_ avdName: String) -> Bool {
+    /// PID of the actual qemu process for an AVD. The SDK `emulator` wrapper
+    /// exits after spawning qemu, so its PID cannot be used for liveness.
+    public static func runningEnginePid(_ avdName: String) -> Int32? {
         let result = try? Shell.run(URL(fileURLWithPath: "/usr/bin/pgrep"),
                                     ["-f", "qemu-system-aarch64.*-avd \(avdName)"])
-        return result?.ok ?? false
+        guard let out = result?.out else { return nil }
+        for line in out.split(separator: "\n") {
+            if let pid = Int32(line.trimmingCharacters(in: .whitespaces)), pid > 0 {
+                return pid
+            }
+        }
+        return nil
+    }
+
+    static func avdProcessRunning(_ avdName: String) -> Bool {
+        runningEnginePid(avdName) != nil
     }
 
     public static func stop(_ instance: Instance, progress: ((String) -> Void)? = nil) {
@@ -313,7 +325,10 @@ public enum Engine {
             adb.kill()
         }
         report("waiting for shutdown")
-        let pid = instance.lastPid
+        var pid = instance.lastPid
+        if !pidAlive(pid), let live = runningEnginePid(instance.avdName) {
+            pid = live
+        }
         var forced = false
         if pidAlive(pid) {
             // A graceful stop also writes the quick boot snapshot (RAM + disk
@@ -364,7 +379,9 @@ public enum Engine {
 
     public static func refresh(_ instance: Instance) -> Instance {
         var copy = instance
-        if !pidAlive(copy.lastPid) { copy.lastPid = 0 }
+        if !pidAlive(copy.lastPid) {
+            copy.lastPid = runningEnginePid(instance.avdName) ?? 0
+        }
         return copy
     }
 }
