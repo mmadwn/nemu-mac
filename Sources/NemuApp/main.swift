@@ -53,6 +53,11 @@ final class MainController: NSObject, NSTableViewDataSource, NSTableViewDelegate
     private lazy var installButton = button("Install APK…", target: self, action: #selector(installAPK))
     private lazy var playerButton = button("Player", target: self, action: #selector(showPlayer))
     private lazy var deleteButton = button("Delete", target: self, action: #selector(deleteInstance))
+    private lazy var undoButton: NSButton = {
+        let b = button("Undo", target: self, action: #selector(undoDelete))
+        b.isHidden = true
+        return b
+    }()
     private lazy var spinner: NSProgressIndicator = {
         let indicator = NSProgressIndicator()
         indicator.style = .spinning
@@ -71,6 +76,7 @@ final class MainController: NSObject, NSTableViewDataSource, NSTableViewDelegate
     private var previewBusy = false
     private var stoppingId: String?
     private var stopStartedAt: Date?
+    private var lastTrash: Engine.TrashRecord?
     private var stopPhase = "stopping"
     private var activeOp: String?
     private var opStartedAt: Date?
@@ -132,7 +138,7 @@ final class MainController: NSObject, NSTableViewDataSource, NSTableViewDelegate
         settingsButton.toolTip = "Hardware settings"
         settingsButton.setAccessibilityLabel("Hardware settings")
         addButton.setAccessibilityLabel("New instance")
-        let leftButtons = NSStackView(views: [addButton, settingsButton, spinner, bootButton, deleteButton])
+        let leftButtons = NSStackView(views: [addButton, settingsButton, spinner, bootButton, deleteButton, undoButton])
         leftButtons.spacing = 6
         leftButtons.translatesAutoresizingMaskIntoConstraints = false
         left.addSubview(leftButtons)
@@ -602,12 +608,16 @@ final class MainController: NSObject, NSTableViewDataSource, NSTableViewDelegate
                     }
                 }, shouldCancel: { [weak self] in
                     self?.shouldCancelDelete() ?? false
-                })) ?? false
+                }))
                 DispatchQueue.main.async {
                     guard let self else { return }
                     self.finishOperation()
                     self.bootButton.toolTip = nil
-                    if deleted {
+                    if let record = deleted {
+                        self.lastTrash = record
+                        self.undoButton.isHidden = false
+                        self.undoButton.isEnabled = true
+                        self.undoButton.toolTip = "Restore \(name) from the Trash"
                         self.selected = nil
                         self.nameLabel.stringValue = "No instance"
                         self.setStatus("deleted \(name)", hold: 4)
@@ -622,6 +632,31 @@ final class MainController: NSObject, NSTableViewDataSource, NSTableViewDelegate
                         }
                         self.setStatus("delete cancelled", hold: 4)
                     }
+                }
+            }
+        }
+    }
+
+    @objc private func undoDelete() {
+        guard let record = lastTrash, activeOp == nil, stoppingId == nil else { return }
+        uiDebug("undo delete \(record.instance.name)")
+        statusLabel.stringValue = "restoring…"
+        undoButton.isEnabled = false
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let restored = (try? Engine.restore(record)) ?? false
+            DispatchQueue.main.async {
+                guard let self else { return }
+                if restored {
+                    self.lastTrash = nil
+                    self.undoButton.isHidden = true
+                    self.refreshList()
+                    if let live = InstanceStore.shared.get(record.instance.id) {
+                        self.select(live)
+                    }
+                    self.setStatus("restored \(record.instance.name)", hold: 4)
+                } else {
+                    self.undoButton.isEnabled = true
+                    self.setStatus("restore failed: instance already exists", hold: 4)
                 }
             }
         }

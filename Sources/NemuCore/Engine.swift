@@ -412,22 +412,63 @@ public enum Engine {
         return cancelled
     }
 
+    public struct TrashRecord {
+        public let instance: Instance
+        public let avdTrash: URL
+        public let iniTrash: URL?
+    }
+
     @discardableResult
     public static func delete(_ instance: Instance, progress: ((String) -> Void)? = nil,
-                              shouldCancel: (() -> Bool)? = nil) throws -> Bool {
+                              shouldCancel: (() -> Bool)? = nil) throws -> TrashRecord? {
         let cancelled = stop(instance, progress: progress, discardState: true,
                              shouldCancel: shouldCancel)
         if cancelled || shouldCancel?() == true {
             progress?("delete cancelled")
-            return false
+            return nil
         }
-        progress?("removing files")
-        try? FileManager.default.removeItem(at: instance.avdDir)
-        try? FileManager.default.removeItem(at: instance.avdIni)
+        progress?("moving to Trash")
+        let avdTrash = try moveToTrash(instance.avdDir)
+        let iniTrash = try? moveToTrash(instance.avdIni)
         try? FileManager.default.removeItem(at: instance.logFile)
         InstanceStore.shared.remove(instance.id)
         progress?("deleted")
+        return TrashRecord(instance: instance, avdTrash: avdTrash, iniTrash: iniTrash)
+    }
+
+    /// Restores an AVD that `delete` moved to the Trash. Fails without touching
+    /// anything when an instance with the same id already exists again.
+    @discardableResult
+    public static func restore(_ record: TrashRecord, progress: ((String) -> Void)? = nil) throws -> Bool {
+        let fm = FileManager.default
+        let instance = record.instance
+        guard InstanceStore.shared.get(instance.id) == nil,
+              !fm.fileExists(atPath: instance.avdDir.path) else { return false }
+        progress?("restoring files")
+        try fm.moveItem(at: record.avdTrash, to: instance.avdDir)
+        if let ini = record.iniTrash, fm.fileExists(atPath: ini.path),
+           !fm.fileExists(atPath: instance.avdIni.path) {
+            try? fm.moveItem(at: ini, to: instance.avdIni)
+        }
+        var restored = instance
+        restored.lastPid = 0
+        InstanceStore.shared.upsert(restored)
+        progress?("restored")
         return true
+    }
+
+    private static func moveToTrash(_ url: URL) throws -> URL {
+        let fm = FileManager.default
+        let trash = fm.homeDirectoryForCurrentUser.appendingPathComponent(".Trash")
+        try fm.createDirectory(at: trash, withIntermediateDirectories: true)
+        var dest = trash.appendingPathComponent(url.lastPathComponent)
+        var n = 2
+        while fm.fileExists(atPath: dest.path) {
+            dest = trash.appendingPathComponent("\(url.lastPathComponent) (\(n))")
+            n += 1
+        }
+        try fm.moveItem(at: url, to: dest)
+        return dest
     }
 
     // MARK: - Convenience
