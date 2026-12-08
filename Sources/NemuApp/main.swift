@@ -58,6 +58,7 @@ final class MainController: NSObject, NSTableViewDataSource, NSTableViewDelegate
         b.isEnabled = false
         return b
     }()
+    private lazy var logsButton = button("Logs", target: self, action: #selector(showLogs))
     private lazy var coldBootButton: NSButton = {
         let b = button("Cold Boot", target: self, action: #selector(coldBoot))
         b.toolTip = "Start without the saved snapshot"
@@ -201,7 +202,7 @@ final class MainController: NSObject, NSTableViewDataSource, NSTableViewDelegate
         previewBox.layer?.masksToBounds = true
         previewBox.addSubview(preview)
 
-        let rightButtons = NSStackView(views: [installButton, playerButton, coldBootButton, forceStopButton, trashButton, emptyTrashButton])
+        let rightButtons = NSStackView(views: [installButton, playerButton, coldBootButton, forceStopButton, logsButton, trashButton, emptyTrashButton])
         rightButtons.spacing = 8
         rightButtons.translatesAutoresizingMaskIntoConstraints = false
 
@@ -640,6 +641,21 @@ final class MainController: NSObject, NSTableViewDataSource, NSTableViewDelegate
         }
     }
 
+    @objc func showLogs() {
+        guard let inst = selected else { return }
+        if let logWindow {
+            logWindow.update(instance: inst)
+            logWindow.showWindow(nil)
+            logWindow.window?.makeKeyAndOrderFront(nil)
+            return
+        }
+        let controller = LogWindowController(instance: inst)
+        controller.onClose = { [weak self] in self?.logWindow = nil }
+        logWindow = controller
+        controller.showWindow(nil)
+        controller.window?.makeKeyAndOrderFront(nil)
+    }
+
     @objc func togglePlayerFullscreen() {
         let player = players.values.first { $0.window?.isKeyWindow == true } ?? players.values.first
         player?.toggleFullscreen()
@@ -863,6 +879,7 @@ final class MainController: NSObject, NSTableViewDataSource, NSTableViewDelegate
     }
 
     private var players: [String: PlayerWindowController] = [:]
+    private var logWindow: LogWindowController?
     private var settingsFields: [NSTextField] = []
 
     @objc private func showPlayer() {
@@ -970,6 +987,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
            let item = menu.item(withTitle: "Rename…") {
             item.target = controller
         }
+        if let menu = NSApp.mainMenu?.item(withTitle: "Instance")?.submenu,
+           let item = menu.item(withTitle: "Show Log") {
+            item.target = controller
+        }
         if let menu = NSApp.mainMenu?.item(withTitle: "View")?.submenu,
            let item = menu.item(withTitle: "Toggle Fullscreen") {
             item.target = controller
@@ -1026,6 +1047,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let renameItem = NSMenuItem(title: "Rename…",
                                     action: #selector(MainController.renameInstance), keyEquivalent: "r")
         instanceMenu.addItem(renameItem)
+        let logItem = NSMenuItem(title: "Show Log",
+                                 action: #selector(MainController.showLogs), keyEquivalent: "l")
+        instanceMenu.addItem(logItem)
         instanceItem.submenu = instanceMenu
         let viewItem = NSMenuItem(title: "View", action: nil, keyEquivalent: "")
         let viewMenu = NSMenu(title: "View")
