@@ -898,6 +898,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
 
+    func applicationWillTerminate(_ notification: Notification) {
+        // Quitting is the last chance to reclaim deleted AVDs, so drop only the
+        // Nemu-owned Trash entries; other Trash files stay.
+        if let removed = try? Engine.emptyTrash() {
+            FileHandle.standardError.write(
+                "emptied \(removed) Nemu items from the Trash on quit\n".data(using: .utf8)!)
+        }
+    }
+
     private func buildMenu() {
         let main = NSMenu()
         let appItem = NSMenuItem()
