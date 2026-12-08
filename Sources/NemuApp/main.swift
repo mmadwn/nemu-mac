@@ -52,6 +52,12 @@ final class MainController: NSObject, NSTableViewDataSource, NSTableViewDelegate
     private lazy var bootButton = button("Boot", target: self, action: #selector(toggleBoot))
     private lazy var installButton = button("Install APK…", target: self, action: #selector(installAPK))
     private lazy var playerButton = button("Player", target: self, action: #selector(showPlayer))
+    private lazy var coldBootButton: NSButton = {
+        let b = button("Cold Boot", target: self, action: #selector(coldBoot))
+        b.toolTip = "Start without the saved snapshot"
+        b.isEnabled = false
+        return b
+    }()
     private lazy var emptyTrashButton: NSButton = {
         let b = button("Empty Trash", target: self, action: #selector(emptyTrash))
         b.toolTip = "Permanently delete Nemu AVDs from the Trash"
@@ -189,7 +195,7 @@ final class MainController: NSObject, NSTableViewDataSource, NSTableViewDelegate
         previewBox.layer?.masksToBounds = true
         previewBox.addSubview(preview)
 
-        let rightButtons = NSStackView(views: [installButton, playerButton, trashButton, emptyTrashButton])
+        let rightButtons = NSStackView(views: [installButton, playerButton, coldBootButton, trashButton, emptyTrashButton])
         rightButtons.spacing = 8
         rightButtons.translatesAutoresizingMaskIntoConstraints = false
 
@@ -314,6 +320,11 @@ final class MainController: NSObject, NSTableViewDataSource, NSTableViewDelegate
 
     // MARK: Actions
 
+    private func updateColdButton() {
+        let running = selected.map { Engine.refresh($0).isRunning } ?? false
+        coldBootButton.isEnabled = selected != nil && !running && activeOp == nil && stoppingId == nil
+    }
+
     private func select(_ inst: Instance) {
         selected = inst
         nameLabel.stringValue = inst.name
@@ -328,6 +339,7 @@ final class MainController: NSObject, NSTableViewDataSource, NSTableViewDelegate
         if stoppingId != inst.id {
             bootButton.title = inst.isRunning ? "Stop" : "Boot"
         }
+        updateColdButton()
         apps = []
         appsTable.reloadData()
         preview.image = nil
@@ -472,6 +484,7 @@ final class MainController: NSObject, NSTableViewDataSource, NSTableViewDelegate
         installButton.isEnabled = false
         deleteButton.isEnabled = false
         undoButton.isEnabled = false
+        coldBootButton.isEnabled = false
         startSpinner()
         statusLabel.stringValue = name
     }
@@ -483,6 +496,7 @@ final class MainController: NSObject, NSTableViewDataSource, NSTableViewDelegate
         installButton.isEnabled = true
         deleteButton.isEnabled = true
         undoButton.isEnabled = lastTrash != nil
+        updateColdButton()
     }
 
     private func clearUndo() {
@@ -591,11 +605,24 @@ final class MainController: NSObject, NSTableViewDataSource, NSTableViewDelegate
             startStop(inst)
             return
         }
+        boot(inst, cold: false)
+    }
+
+    @objc private func coldBoot() {
+        guard let selected else { return }
+        let inst = Engine.refresh(selected)
+        guard activeOp == nil, stoppingId == nil, !inst.isRunning else { return }
+        uiDebug("coldBoot \(inst.name)")
+        boot(inst, cold: true)
+    }
+
+    private func boot(_ inst: Instance, cold: Bool) {
         do {
             startSpinner()
-            _ = try Engine.boot(inst)
+            _ = try Engine.boot(inst, cold: cold)
             bootButton.title = "Stop"
-            statusLabel.stringValue = "booting…"
+            statusLabel.stringValue = cold ? "cold booting…" : "booting…"
+            updateColdButton()
             let adbSerial = inst.serial
             queue.async {
                 let adb = Adb(serial: adbSerial)
@@ -605,11 +632,13 @@ final class MainController: NSObject, NSTableViewDataSource, NSTableViewDelegate
                     self.statusLabel.stringValue = ok ? "running · \(inst.serial)" : "boot timeout"
                     self.refreshAppsIfBooted(inst)
                     self.refreshPreview(inst)
+                    self.updateColdButton()
                 }
             }
         } catch {
             stopSpinner()
             alert("Boot failed", error.localizedDescription)
+            updateColdButton()
         }
     }
 
@@ -813,6 +842,7 @@ final class MainController: NSObject, NSTableViewDataSource, NSTableViewDelegate
 
     private func refresh() {
         tick += 1
+        updateColdButton()
         if tick % 5 == 0 { instanceTable.reloadData() }
         guard let inst = selected else { return }
         if activeOp != nil {

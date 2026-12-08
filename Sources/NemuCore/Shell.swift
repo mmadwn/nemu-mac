@@ -81,5 +81,11 @@ public enum Shell {
 
 public func pidAlive(_ pid: Int32) -> Bool {
     guard pid > 0 else { return false }
+    // A child that exited but was not reaped stays a zombie and still answers
+    // kill(pid, 0); reap it here so stop/boot waits see it as dead at once.
+    var status: Int32 = 0
+    let reaped = waitpid(pid, &status, WNOHANG)
+    if reaped == pid { return false }
+    if reaped == 0 { return true }
     return kill(pid, 0) == 0
 }

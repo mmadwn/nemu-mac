@@ -193,8 +193,11 @@ public enum Engine {
         ]
         // Snapshots are enabled by default: the guest resumes from the last
         // clean shutdown and saves again on the next stop.
-        if cold || ProcessInfo.processInfo.environment["NEMU_NO_SNAPSHOT"] == "1" {
+        if ProcessInfo.processInfo.environment["NEMU_NO_SNAPSHOT"] == "1" {
             args.append("-no-snapshot")
+        } else if cold {
+            // Boot without restoring, but still save a fresh snapshot on exit.
+            args.append("-no-snapshot-load")
         }
         if headless { args.append("-no-window") }
         // Audio shares the host device through QEMU's CoreAudio backend; the
