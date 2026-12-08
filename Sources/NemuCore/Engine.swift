@@ -495,6 +495,19 @@ public enum Engine {
         return dest
     }
 
+    @discardableResult
+    public static func rename(_ instance: Instance, to raw: String) throws -> Instance {
+        let name = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty else {
+            throw NSError(domain: "Nemu", code: 1,
+                          userInfo: [NSLocalizedDescriptionKey: "Name cannot be empty"])
+        }
+        var updated = instance
+        updated.name = name
+        InstanceStore.shared.upsert(updated)
+        return updated
+    }
+
     // MARK: - Convenience
 
     public static func adb(_ instance: Instance) -> Adb? { Adb(serial: instance.serial) }

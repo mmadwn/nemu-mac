@@ -617,6 +617,29 @@ final class MainController: NSObject, NSTableViewDataSource, NSTableViewDelegate
         boot(inst, cold: false)
     }
 
+    @objc func renameInstance() {
+        guard let inst = selected else { return }
+        let box = NSAlert()
+        box.messageText = "Rename \(inst.name)"
+        box.informativeText = "Only the display name changes; the AVD keeps its internal name."
+        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 260, height: 24))
+        field.stringValue = inst.name
+        box.accessoryView = field
+        box.window.initialFirstResponder = field
+        box.addButton(withTitle: "Rename")
+        box.addButton(withTitle: "Cancel")
+        guard box.runModal() == .alertFirstButtonReturn else { return }
+        do {
+            let updated = try Engine.rename(inst, to: field.stringValue)
+            uiDebug("rename \(inst.name) -> \(updated.name)")
+            refreshList()
+            if let live = InstanceStore.shared.get(updated.id) { select(live) }
+            setStatus("renamed to \(updated.name)", hold: 4)
+        } catch {
+            alert("Rename failed", error.localizedDescription)
+        }
+    }
+
     @objc private func forceStop() {
         guard let inst = selected else { return }
         let live = Engine.refresh(inst)
@@ -938,6 +961,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
            let item = menu.item(withTitle: "Hardware Settings…") {
             item.target = controller
         }
+        if let menu = NSApp.mainMenu?.item(withTitle: "Instance")?.submenu,
+           let item = menu.item(withTitle: "Rename…") {
+            item.target = controller
+        }
         controller?.window.makeKeyAndOrderFront(nil)
         controller?.window.setContentSize(NSSize(width: 1020, height: 700))
         NSApp.activate(ignoringOtherApps: true)
@@ -987,6 +1014,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let settingsItem = NSMenuItem(title: "Hardware Settings…",
                                       action: #selector(MainController.editSettings), keyEquivalent: ",")
         instanceMenu.addItem(settingsItem)
+        let renameItem = NSMenuItem(title: "Rename…",
+                                    action: #selector(MainController.renameInstance), keyEquivalent: "r")
+        instanceMenu.addItem(renameItem)
         instanceItem.submenu = instanceMenu
         NSApp.mainMenu = main
 

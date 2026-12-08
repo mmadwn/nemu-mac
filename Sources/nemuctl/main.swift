@@ -23,6 +23,7 @@ func printUsage() {
       nemuctl boot <name> [--windowed] [--cold] [--wait]
       nemuctl stop <name>
       nemuctl delete <name>
+      nemuctl rename <name> <new name>
       nemuctl status <name>
       nemuctl shot <name> <out.png>
       nemuctl install <name> <app.apk>
@@ -117,6 +118,16 @@ case "delete":
     guard let inst = find(args[0]) else { exit(1) }
     try? Engine.delete(inst)
     print("deleted \(inst.name)")
+
+case "rename":
+    guard args.count >= 2, let inst = find(args[0]) else { printUsage(); exit(1) }
+    do {
+        let updated = try Engine.rename(inst, to: args[1])
+        print("renamed \(inst.name) -> \(updated.name)")
+    } catch {
+        FileHandle.standardError.write(Data("rename failed: \(error.localizedDescription)\n".utf8))
+        exit(1)
+    }
 
 case "status":
     guard let inst = find(args[0]) else { exit(1) }
