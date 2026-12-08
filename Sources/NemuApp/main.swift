@@ -52,6 +52,11 @@ final class MainController: NSObject, NSTableViewDataSource, NSTableViewDelegate
     private lazy var bootButton = button("Boot", target: self, action: #selector(toggleBoot))
     private lazy var installButton = button("Install APK…", target: self, action: #selector(installAPK))
     private lazy var playerButton = button("Player", target: self, action: #selector(showPlayer))
+    private lazy var emptyTrashButton: NSButton = {
+        let b = button("Empty Trash", target: self, action: #selector(emptyTrash))
+        b.toolTip = "Permanently delete Nemu AVDs from the Trash"
+        return b
+    }()
     private lazy var trashButton: NSButton = {
         let b = button("Open Trash", target: self, action: #selector(openTrash))
         b.toolTip = "Show deleted AVDs in the Trash"
@@ -184,7 +189,7 @@ final class MainController: NSObject, NSTableViewDataSource, NSTableViewDelegate
         previewBox.layer?.masksToBounds = true
         previewBox.addSubview(preview)
 
-        let rightButtons = NSStackView(views: [installButton, playerButton, trashButton])
+        let rightButtons = NSStackView(views: [installButton, playerButton, trashButton, emptyTrashButton])
         rightButtons.spacing = 8
         rightButtons.translatesAutoresizingMaskIntoConstraints = false
 
@@ -671,6 +676,33 @@ final class MainController: NSObject, NSTableViewDataSource, NSTableViewDelegate
                         }
                         self.setStatus("delete cancelled", hold: 4)
                     }
+                }
+            }
+        }
+    }
+
+    @objc private func emptyTrash() {
+        let alert = NSAlert()
+        alert.messageText = "Empty Nemu items from the Trash?"
+        alert.informativeText = "Deleted AVDs are removed permanently. Other files in the Trash are kept."
+        alert.addButton(withTitle: "Empty")
+        alert.addButton(withTitle: "Cancel")
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        guard activeOp == nil, stoppingId == nil else { return }
+        statusLabel.stringValue = "emptying Trash…"
+        emptyTrashButton.isEnabled = false
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let result = Result { try Engine.emptyTrash() }
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.emptyTrashButton.isEnabled = true
+                switch result {
+                case .success(let count):
+                    self.clearUndo()
+                    self.setStatus(count == 0 ? "nothing to empty in the Trash"
+                                              : "emptied \(count) Nemu items", hold: 4)
+                case .failure:
+                    self.setStatus("cannot read the Trash", hold: 4)
                 }
             }
         }

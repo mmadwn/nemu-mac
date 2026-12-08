@@ -457,6 +457,27 @@ public enum Engine {
         return true
     }
 
+    /// Deletes only Nemu-owned entries from the Trash (`nemu_<id>.avd`,
+    /// `nemu_<id>.ini`, and Finder's duplicate suffixes); anything else stays.
+    @discardableResult
+    public static func emptyTrash(progress: ((String) -> Void)? = nil) throws -> Int {
+        let fm = FileManager.default
+        let trash = fm.homeDirectoryForCurrentUser.appendingPathComponent(".Trash")
+        let items = try fm.contentsOfDirectory(atPath: trash.path)
+        let pattern = try NSRegularExpression(pattern: "^nemu_[0-9]+\\.(avd|ini)( \\([0-9]+\\))?$")
+        var removed = 0
+        for item in items {
+            let range = NSRange(item.startIndex..., in: item)
+            guard pattern.firstMatch(in: item, range: range) != nil else { continue }
+            progress?("removing \(item)")
+            if (try? fm.removeItem(at: trash.appendingPathComponent(item))) != nil {
+                removed += 1
+            }
+        }
+        progress?("emptied \(removed) items")
+        return removed
+    }
+
     private static func moveToTrash(_ url: URL) throws -> URL {
         let fm = FileManager.default
         let trash = fm.homeDirectoryForCurrentUser.appendingPathComponent(".Trash")
