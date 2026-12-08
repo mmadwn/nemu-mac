@@ -52,6 +52,12 @@ final class MainController: NSObject, NSTableViewDataSource, NSTableViewDelegate
     private lazy var bootButton = button("Boot", target: self, action: #selector(toggleBoot))
     private lazy var installButton = button("Install APK…", target: self, action: #selector(installAPK))
     private lazy var playerButton = button("Player", target: self, action: #selector(showPlayer))
+    private lazy var forceStopButton: NSButton = {
+        let b = button("Force Stop", target: self, action: #selector(forceStop))
+        b.toolTip = "Kill without saving; discards the snapshot"
+        b.isEnabled = false
+        return b
+    }()
     private lazy var coldBootButton: NSButton = {
         let b = button("Cold Boot", target: self, action: #selector(coldBoot))
         b.toolTip = "Start without the saved snapshot"
@@ -195,7 +201,7 @@ final class MainController: NSObject, NSTableViewDataSource, NSTableViewDelegate
         previewBox.layer?.masksToBounds = true
         previewBox.addSubview(preview)
 
-        let rightButtons = NSStackView(views: [installButton, playerButton, coldBootButton, trashButton, emptyTrashButton])
+        let rightButtons = NSStackView(views: [installButton, playerButton, coldBootButton, forceStopButton, trashButton, emptyTrashButton])
         rightButtons.spacing = 8
         rightButtons.translatesAutoresizingMaskIntoConstraints = false
 
@@ -322,7 +328,9 @@ final class MainController: NSObject, NSTableViewDataSource, NSTableViewDelegate
 
     private func updateColdButton() {
         let running = selected.map { Engine.refresh($0).isRunning } ?? false
-        coldBootButton.isEnabled = selected != nil && !running && activeOp == nil && stoppingId == nil
+        let idle = selected != nil && activeOp == nil && stoppingId == nil
+        coldBootButton.isEnabled = idle && !running
+        forceStopButton.isEnabled = idle && running
     }
 
     private func select(_ inst: Instance) {
@@ -485,6 +493,7 @@ final class MainController: NSObject, NSTableViewDataSource, NSTableViewDelegate
         deleteButton.isEnabled = false
         undoButton.isEnabled = false
         coldBootButton.isEnabled = false
+        forceStopButton.isEnabled = false
         startSpinner()
         statusLabel.stringValue = name
     }
@@ -542,8 +551,8 @@ final class MainController: NSObject, NSTableViewDataSource, NSTableViewDelegate
         return deleteCancelRequested
     }
 
-    private func startStop(_ inst: Instance) {
-        uiDebug("startStop \(inst.name)")
+    private func startStop(_ inst: Instance, discard: Bool = false) {
+        uiDebug("startStop \(inst.name) discard=\(discard)")
         cancelLock.lock()
         stopCancelRequested = false
         cancelLock.unlock()
@@ -561,7 +570,7 @@ final class MainController: NSObject, NSTableViewDataSource, NSTableViewDelegate
                     guard let self, self.stoppingId == inst.id else { return }
                     self.stopPhase = phase
                 }
-            }, shouldCancel: { [weak self] in
+            }, discardState: discard, shouldCancel: { [weak self] in
                 self?.shouldCancelStop() ?? false
             })
             DispatchQueue.main.async {
@@ -572,11 +581,11 @@ final class MainController: NSObject, NSTableViewDataSource, NSTableViewDelegate
                 self.bootButton.isEnabled = true
                 self.bootButton.title = "Boot"
                 self.bootButton.toolTip = nil
-                self.statusLabel.stringValue = "stopped"
+                self.setStatus(discard ? "force stopped" : "stopped", hold: discard ? 3 : 0)
                 self.refreshList()
                 if let live = InstanceStore.shared.get(inst.id) {
                     self.select(live)
-                    self.statusLabel.stringValue = "stopped"
+                    if !discard { self.statusLabel.stringValue = "stopped" }
                 }
             }
         }
@@ -606,6 +615,20 @@ final class MainController: NSObject, NSTableViewDataSource, NSTableViewDelegate
             return
         }
         boot(inst, cold: false)
+    }
+
+    @objc private func forceStop() {
+        guard let inst = selected else { return }
+        let live = Engine.refresh(inst)
+        guard live.isRunning, activeOp == nil, stoppingId == nil else { return }
+        let alert = NSAlert()
+        alert.messageText = "Force stop \(live.name)?"
+        alert.informativeText = "The engine is killed without saving; the snapshot is discarded."
+        alert.addButton(withTitle: "Force Stop")
+        alert.addButton(withTitle: "Cancel")
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        uiDebug("forceStop \(live.name)")
+        startStop(live, discard: true)
     }
 
     @objc private func coldBoot() {
