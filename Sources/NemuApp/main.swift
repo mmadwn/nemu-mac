@@ -640,6 +640,11 @@ final class MainController: NSObject, NSTableViewDataSource, NSTableViewDelegate
         }
     }
 
+    @objc func togglePlayerFullscreen() {
+        let player = players.values.first { $0.window?.isKeyWindow == true } ?? players.values.first
+        player?.toggleFullscreen()
+    }
+
     @objc private func forceStop() {
         guard let inst = selected else { return }
         let live = Engine.refresh(inst)
@@ -965,6 +970,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
            let item = menu.item(withTitle: "Rename…") {
             item.target = controller
         }
+        if let menu = NSApp.mainMenu?.item(withTitle: "View")?.submenu,
+           let item = menu.item(withTitle: "Toggle Fullscreen") {
+            item.target = controller
+        }
         controller?.window.makeKeyAndOrderFront(nil)
         controller?.window.setContentSize(NSSize(width: 1020, height: 700))
         NSApp.activate(ignoringOtherApps: true)
@@ -1018,6 +1027,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                                     action: #selector(MainController.renameInstance), keyEquivalent: "r")
         instanceMenu.addItem(renameItem)
         instanceItem.submenu = instanceMenu
+        let viewItem = NSMenuItem(title: "View", action: nil, keyEquivalent: "")
+        let viewMenu = NSMenu(title: "View")
+        let fsItem = NSMenuItem(title: "Toggle Fullscreen",
+                                action: #selector(MainController.togglePlayerFullscreen),
+                                keyEquivalent: "f")
+        fsItem.keyEquivalentModifierMask = [.command, .control]
+        viewMenu.addItem(fsItem)
+        viewItem.submenu = viewMenu
+        main.addItem(viewItem)
         NSApp.mainMenu = main
 
         let editItem = NSMenuItem()

@@ -39,6 +39,10 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate {
         window.contentView = surface
         surface.deviceWidth = instance.width
         surface.deviceHeight = instance.height
+        surface.onToggleFullscreen = { [weak self] in self?.toggleFullscreen() }
+        surface.isFullscreenActive = { [weak self] in
+            self?.window?.styleMask.contains(.fullScreen) ?? false
+        }
 
         guard let link = EmulatorLink(port: instance.grpcPort) else {
             surface.showMessage("gRPC unavailable")
@@ -114,6 +118,10 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate {
 
     required init?(coder: NSCoder) { fatalError() }
 
+    func toggleFullscreen() {
+        window?.toggleFullScreen(nil)
+    }
+
     private func refreshDisplayRotation() {
         guard let adb else { return }
         rotationQueue.async { [weak self] in
@@ -173,6 +181,8 @@ final class PlayerSurface: NSView {
     var onTouch: ((_ x: Int, _ y: Int, _ pressure: Int, _ identifier: Int32) -> Void)?
     var onKey: ((Int32) -> Void)?
     var onSaveKeymap: (() -> Void)?
+    var onToggleFullscreen: (() -> Void)?
+    var isFullscreenActive: (() -> Bool)?
     var displayRotationHint: Int?
     var keymap = Keymap() {
         didSet { overlay.keymap = keymap }
@@ -261,6 +271,10 @@ final class PlayerSurface: NSView {
     }
 
     required init?(coder: NSCoder) { fatalError() }
+
+    func toggleFullscreen() {
+        window?.toggleFullScreen(nil)
+    }
 
     override var acceptsFirstResponder: Bool { true }
     override var isOpaque: Bool { true }
@@ -481,6 +495,10 @@ final class PlayerSurface: NSView {
     }
 
     override func mouseDown(with event: NSEvent) {
+        if event.clickCount >= 2 {
+            onToggleFullscreen?()
+            return
+        }
         dragging = true
         if let (x, y) = mapped(event) { onTouch?(x, y, 1, 1) }
     }
@@ -500,6 +518,15 @@ final class PlayerSurface: NSView {
         if event.modifierFlags.contains(.command),
            Keymap.keyName(for: event) == "k" {
             toggleKeymapEditor()
+            return
+        }
+        if event.modifierFlags.contains(.command), event.modifierFlags.contains(.control),
+           event.keyCode == 3 {
+            onToggleFullscreen?()
+            return
+        }
+        if event.keyCode == 53, isFullscreenActive?() == true {
+            onToggleFullscreen?()
             return
         }
         if !event.isARepeat, let name = Keymap.keyName(for: event),
