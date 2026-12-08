@@ -78,6 +78,7 @@ final class MainController: NSObject, NSTableViewDataSource, NSTableViewDelegate
     private var stopStartedAt: Date?
     private var lastTrash: Engine.TrashRecord?
     private var undoTimer: Timer?
+    private var undoExpiresAt: Date?
     private var undoSeconds: TimeInterval {
         ProcessInfo.processInfo.environment["NEMU_UNDO_SECONDS"].flatMap(Double.init) ?? 60
     }
@@ -477,9 +478,20 @@ final class MainController: NSObject, NSTableViewDataSource, NSTableViewDelegate
     private func clearUndo() {
         undoTimer?.invalidate()
         undoTimer = nil
+        undoExpiresAt = nil
         lastTrash = nil
         undoButton.isHidden = true
         undoButton.isEnabled = false
+    }
+
+    private func tickUndo() {
+        guard let record = lastTrash, let expires = undoExpiresAt else { return }
+        let remaining = Int(expires.timeIntervalSinceNow.rounded(.up))
+        if remaining <= 0 {
+            clearUndo()
+            return
+        }
+        undoButton.toolTip = "Restore \(record.instance.name) from the Trash · \(remaining) s"
     }
 
     private func requestStopCancel() {
@@ -632,11 +644,14 @@ final class MainController: NSObject, NSTableViewDataSource, NSTableViewDelegate
                         self.lastTrash = record
                         self.undoButton.isHidden = false
                         self.undoButton.isEnabled = true
-                        self.undoButton.toolTip = "Restore \(name) from the Trash"
+                        self.undoExpiresAt = Date().addingTimeInterval(self.undoSeconds)
+                        self.undoButton.toolTip = "Restore \(name) from the Trash · \(Int(self.undoSeconds)) s"
                         self.undoTimer?.invalidate()
-                        self.undoTimer = Timer.scheduledTimer(withTimeInterval: self.undoSeconds, repeats: false) { [weak self] _ in
-                            self?.clearUndo()
+                        let timer = Timer(timeInterval: 1, repeats: true) { [weak self] _ in
+                            self?.tickUndo()
                         }
+                        self.undoTimer = timer
+                        RunLoop.main.add(timer, forMode: .common)
                         self.selected = nil
                         self.nameLabel.stringValue = "No instance"
                         self.setStatus("deleted \(name)", hold: 4)
