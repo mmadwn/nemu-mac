@@ -291,9 +291,10 @@ public enum Engine {
         runningEnginePid(avdName) != nil
     }
 
+    @discardableResult
     public static func stop(_ instance: Instance, progress: ((String) -> Void)? = nil,
                             discardState: Bool = false,
-                            shouldCancel: (() -> Bool)? = nil) {
+                            shouldCancel: (() -> Bool)? = nil) -> Bool {
         let logPath = instance.logFile.path
         let startSize = (try? FileManager.default.attributesOfItem(atPath: logPath)[.size] as? Int) ?? 0
         var logOffset = startSize
@@ -324,6 +325,7 @@ public enum Engine {
             pid = live
         }
         var forced = false
+        var cancelled = false
 
         if discardState {
             // Deleting the instance: skip the snapshot write it would never
@@ -331,6 +333,10 @@ public enum Engine {
             report("discarding state")
             if let adb = Adb(serial: instance.serial) {
                 _ = try? adb.shell("sync")
+            }
+            if shouldCancel?() == true {
+                report("delete cancelled")
+                return true
             }
             if pidAlive(pid) {
                 kill(pid, SIGKILL)
@@ -353,7 +359,6 @@ public enum Engine {
                 // A graceful stop also writes the quick boot snapshot (RAM +
                 // disk metadata). Saving can take well over 15 s for a 3-4 GB
                 // guest, so give it up to a minute before escalating.
-                var cancelled = false
                 for _ in 0..<240 {
                     if !pidAlive(pid) { break }
                     if shouldCancel?() == true { cancelled = true; break }
@@ -404,16 +409,25 @@ public enum Engine {
         updated.lastPid = 0
         InstanceStore.shared.upsert(updated)
         report("stopped")
+        return cancelled
     }
 
-    public static func delete(_ instance: Instance, progress: ((String) -> Void)? = nil) throws {
-        stop(instance, progress: progress, discardState: true)
+    @discardableResult
+    public static func delete(_ instance: Instance, progress: ((String) -> Void)? = nil,
+                              shouldCancel: (() -> Bool)? = nil) throws -> Bool {
+        let cancelled = stop(instance, progress: progress, discardState: true,
+                             shouldCancel: shouldCancel)
+        if cancelled || shouldCancel?() == true {
+            progress?("delete cancelled")
+            return false
+        }
         progress?("removing files")
         try? FileManager.default.removeItem(at: instance.avdDir)
         try? FileManager.default.removeItem(at: instance.avdIni)
         try? FileManager.default.removeItem(at: instance.logFile)
         InstanceStore.shared.remove(instance.id)
         progress?("deleted")
+        return true
     }
 
     // MARK: - Convenience

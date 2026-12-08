@@ -78,6 +78,8 @@ final class MainController: NSObject, NSTableViewDataSource, NSTableViewDelegate
     private var statusHoldUntil: Date?
     private let cancelLock = NSLock()
     private var stopCancelRequested = false
+    private let deleteCancelLock = NSLock()
+    private var deleteCancelRequested = false
     private var timer: Timer?
     private var tick = 0
 
@@ -472,6 +474,18 @@ final class MainController: NSObject, NSTableViewDataSource, NSTableViewDelegate
         return stopCancelRequested
     }
 
+    private func requestDeleteCancel() {
+        deleteCancelLock.lock()
+        deleteCancelRequested = true
+        deleteCancelLock.unlock()
+    }
+
+    private func shouldCancelDelete() -> Bool {
+        deleteCancelLock.lock()
+        defer { deleteCancelLock.unlock() }
+        return deleteCancelRequested
+    }
+
     private func startStop(_ inst: Instance) {
         uiDebug("startStop \(inst.name)")
         cancelLock.lock()
@@ -516,6 +530,13 @@ final class MainController: NSObject, NSTableViewDataSource, NSTableViewDelegate
         uiDebug("toggleBoot selected=\(selected?.name ?? "nil") stopping=\(stoppingId ?? "nil")")
         guard let selected else { return }
         let inst = Engine.refresh(selected)
+        if let op = activeOp, op.hasPrefix("deleting ") {
+            requestDeleteCancel()
+            statusLabel.stringValue = "cancelling…"
+            bootButton.isEnabled = false
+            bootButton.title = "Cancelling…"
+            return
+        }
         if stoppingId != nil {
             requestStopCancel()
             statusLabel.stringValue = "cancelling…"
@@ -561,24 +582,46 @@ final class MainController: NSObject, NSTableViewDataSource, NSTableViewDelegate
             guard activeOp == nil, stoppingId == nil else { return }
             uiDebug("delete \(inst.name)")
             startOperation("deleting \(inst.name)")
+            deleteCancelLock.lock()
+            deleteCancelRequested = false
+            deleteCancelLock.unlock()
+            bootButton.isEnabled = true
+            bootButton.title = "Cancel"
+            bootButton.toolTip = "Cancel before the files are removed"
             let name = inst.name
             DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-                try? Engine.delete(inst) { phase in
+                let deleted = (try? Engine.delete(inst, progress: { phase in
                     DispatchQueue.main.async {
                         guard let self, self.activeOp == "deleting \(name)" else { return }
                         self.opPhase = phase
+                        if phase == "removing files" || phase == "deleted" {
+                            self.bootButton.isEnabled = false
+                            self.bootButton.title = "Deleting…"
+                            self.bootButton.toolTip = nil
+                        }
                     }
-                }
+                }, shouldCancel: { [weak self] in
+                    self?.shouldCancelDelete() ?? false
+                })) ?? false
                 DispatchQueue.main.async {
                     guard let self else { return }
                     self.finishOperation()
-                    self.selected = nil
-                    self.nameLabel.stringValue = "No instance"
-                    self.setStatus("deleted \(name)", hold: 4)
-                    self.preview.image = nil
-                    self.apps = []
-                    self.appsTable.reloadData()
-                    self.refreshList()
+                    self.bootButton.toolTip = nil
+                    if deleted {
+                        self.selected = nil
+                        self.nameLabel.stringValue = "No instance"
+                        self.setStatus("deleted \(name)", hold: 4)
+                        self.preview.image = nil
+                        self.apps = []
+                        self.appsTable.reloadData()
+                        self.refreshList()
+                    } else {
+                        self.refreshList()
+                        if let live = InstanceStore.shared.get(inst.id) {
+                            self.select(live)
+                        }
+                        self.setStatus("delete cancelled", hold: 4)
+                    }
                 }
             }
         }
