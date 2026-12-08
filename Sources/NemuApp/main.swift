@@ -52,6 +52,11 @@ final class MainController: NSObject, NSTableViewDataSource, NSTableViewDelegate
     private lazy var bootButton = button("Boot", target: self, action: #selector(toggleBoot))
     private lazy var installButton = button("Install APK…", target: self, action: #selector(installAPK))
     private lazy var playerButton = button("Player", target: self, action: #selector(showPlayer))
+    private lazy var trashButton: NSButton = {
+        let b = button("Open Trash", target: self, action: #selector(openTrash))
+        b.toolTip = "Show deleted AVDs in the Trash"
+        return b
+    }()
     private lazy var deleteButton = button("Delete", target: self, action: #selector(deleteInstance))
     private lazy var undoButton: NSButton = {
         let b = button("Undo", target: self, action: #selector(undoDelete))
@@ -179,7 +184,7 @@ final class MainController: NSObject, NSTableViewDataSource, NSTableViewDelegate
         previewBox.layer?.masksToBounds = true
         previewBox.addSubview(preview)
 
-        let rightButtons = NSStackView(views: [installButton, playerButton])
+        let rightButtons = NSStackView(views: [installButton, playerButton, trashButton])
         rightButtons.spacing = 8
         rightButtons.translatesAutoresizingMaskIntoConstraints = false
 
@@ -669,6 +674,13 @@ final class MainController: NSObject, NSTableViewDataSource, NSTableViewDelegate
                 }
             }
         }
+    }
+
+    @objc private func openTrash() {
+        let fm = FileManager.default
+        NSWorkspace.shared.open(fm.homeDirectoryForCurrentUser.appendingPathComponent(".Trash"))
+        NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.finder")
+            .first?.activate(options: [])
     }
 
     @objc private func undoDelete() {
