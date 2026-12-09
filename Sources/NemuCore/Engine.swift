@@ -162,7 +162,8 @@ public enum Engine {
 
     @discardableResult
     public static func boot(_ instance: Instance, headless: Bool = true,
-                            cold: Bool = false) throws -> Int32 {
+                            cold: Bool = false,
+                            snapshot: String? = nil) throws -> Int32 {
         // NEMU_ENGINE_BIN lets the app boot with the locally built engine.
         let env = ProcessInfo.processInfo.environment
         let engineURL = env["NEMU_ENGINE_BIN"].map { URL(fileURLWithPath: $0) } ?? Sdk.emulator
@@ -198,6 +199,8 @@ public enum Engine {
         } else if cold {
             // Boot without restoring, but still save a fresh snapshot on exit.
             args.append("-no-snapshot-load")
+        } else if let snapshot, !snapshot.isEmpty {
+            args.append(contentsOf: ["-snapshot", snapshot])
         }
         if headless { args.append("-no-window") }
         // Audio shares the host device through QEMU's CoreAudio backend; the
@@ -493,6 +496,16 @@ public enum Engine {
         }
         try fm.moveItem(at: url, to: dest)
         return dest
+    }
+
+    public static func snapshotNames(_ instance: Instance) -> [String] {
+        let dir = instance.avdDir.appendingPathComponent("snapshots")
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: dir.path)) ?? []
+        return names.filter { name in
+            var isDir: ObjCBool = false
+            let path = dir.appendingPathComponent(name).path
+            return FileManager.default.fileExists(atPath: path, isDirectory: &isDir) && isDir.boolValue
+        }.sorted()
     }
 
     @discardableResult

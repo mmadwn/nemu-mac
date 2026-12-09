@@ -38,7 +38,7 @@ func button(_ title: String, target: AnyObject, action: Selector) -> NSButton {
 
 // MARK: - Main controller
 
-final class MainController: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSWindowDelegate {
+final class MainController: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSWindowDelegate, NSMenuDelegate {
     let window: NSWindow
     private let split = NSSplitView()
     private let instanceTable = NSTableView()
@@ -641,6 +641,47 @@ final class MainController: NSObject, NSTableViewDataSource, NSTableViewDelegate
         }
     }
 
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        menu.removeAllItems()
+        guard let selected else { return }
+        let inst = Engine.refresh(selected)
+        let usable = activeOp == nil && stoppingId == nil && !inst.isRunning
+        let cold = NSMenuItem(title: "Cold Boot (ignore snapshots)",
+                              action: #selector(bootFromSnapshot(_:)), keyEquivalent: "")
+        cold.target = self
+        cold.isEnabled = usable
+        menu.addItem(cold)
+        let names = Engine.snapshotNames(inst)
+        if names.isEmpty {
+            let none = NSMenuItem(title: "No saved snapshots", action: nil, keyEquivalent: "")
+            none.isEnabled = false
+            menu.addItem(none)
+        } else {
+            menu.addItem(.separator())
+            for name in names {
+                let item = NSMenuItem(title: name,
+                                      action: #selector(bootFromSnapshot(_:)), keyEquivalent: "")
+                item.target = self
+                item.representedObject = name
+                item.isEnabled = usable
+                menu.addItem(item)
+            }
+        }
+    }
+
+    @objc func bootFromSnapshot(_ sender: NSMenuItem) {
+        guard let selected else { return }
+        let inst = Engine.refresh(selected)
+        guard activeOp == nil, stoppingId == nil, !inst.isRunning else { return }
+        if let name = sender.representedObject as? String {
+            uiDebug("boot snapshot \(name) for \(inst.name)")
+            boot(inst, cold: false, snapshot: name)
+        } else {
+            uiDebug("boot cold for \(inst.name)")
+            boot(inst, cold: true)
+        }
+    }
+
     @objc func showLogs() {
         guard let inst = selected else { return }
         if let logWindow {
@@ -683,12 +724,18 @@ final class MainController: NSObject, NSTableViewDataSource, NSTableViewDelegate
         boot(inst, cold: true)
     }
 
-    private func boot(_ inst: Instance, cold: Bool) {
+    private func boot(_ inst: Instance, cold: Bool, snapshot: String? = nil) {
         do {
             startSpinner()
-            _ = try Engine.boot(inst, cold: cold)
+            _ = try Engine.boot(inst, cold: cold, snapshot: snapshot)
             bootButton.title = "Stop"
-            statusLabel.stringValue = cold ? "cold booting…" : "booting…"
+            if cold {
+                statusLabel.stringValue = "cold booting…"
+            } else if let snapshot {
+                statusLabel.stringValue = "booting from \(snapshot)…"
+            } else {
+                statusLabel.stringValue = "booting…"
+            }
             updateColdButton()
             let adbSerial = inst.serial
             queue.async {
@@ -1050,6 +1097,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let logItem = NSMenuItem(title: "Show Log",
                                  action: #selector(MainController.showLogs), keyEquivalent: "l")
         instanceMenu.addItem(logItem)
+        let snapshotItem = NSMenuItem(title: "Boot From Snapshot", action: nil, keyEquivalent: "")
+        let snapshotMenu = NSMenu(title: "Boot From Snapshot")
+        snapshotMenu.delegate = controller
+        snapshotItem.submenu = snapshotMenu
+        instanceMenu.addItem(snapshotItem)
         instanceItem.submenu = instanceMenu
         let viewItem = NSMenuItem(title: "View", action: nil, keyEquivalent: "")
         let viewMenu = NSMenu(title: "View")

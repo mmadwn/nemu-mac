@@ -20,11 +20,12 @@ func printUsage() {
       nemuctl config <name> [--cores N] [--ram MB] [--width W] [--height H] [--dpi D]
                          [--preset 720p|1080p|1440p]
       nemuctl presets
-      nemuctl boot <name> [--windowed] [--cold] [--wait]
+      nemuctl boot <name> [--windowed] [--cold] [--snapshot NAME] [--wait]
       nemuctl stop <name>
       nemuctl delete <name>
       nemuctl rename <name> <new name>
       nemuctl status <name>
+      nemuctl snapshots <name>
       nemuctl shot <name> <out.png>
       nemuctl install <name> <app.apk>
       nemuctl apps <name>
@@ -99,7 +100,8 @@ case "boot":
     guard let inst = find(args[0]) else { exit(1) }
     do {
         let pid = try Engine.boot(inst, headless: !args.contains("--windowed"),
-                                  cold: args.contains("--cold"))
+                                  cold: args.contains("--cold"),
+                                  snapshot: option("--snapshot"))
         print("booted pid \(pid) on \(inst.serial)")
         if args.contains("--wait"), let adb = Engine.adb(inst) {
             print(adb.waitForBootBlocking() ? "ready" : "timeout")
@@ -118,6 +120,12 @@ case "delete":
     guard let inst = find(args[0]) else { exit(1) }
     try? Engine.delete(inst)
     print("deleted \(inst.name)")
+
+case "snapshots":
+    guard let inst = find(args.first ?? "") else { exit(1) }
+    let names = Engine.snapshotNames(inst)
+    if names.isEmpty { print("no snapshots") }
+    for name in names { print(name) }
 
 case "rename":
     guard args.count >= 2, let inst = find(args[0]) else { printUsage(); exit(1) }
