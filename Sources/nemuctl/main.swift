@@ -27,6 +27,7 @@ func printUsage() {
       nemuctl status <name>
       nemuctl snapshots <name>
       nemuctl snapshot-save <name> <snapshot>
+      nemuctl snapshot-delete <name> <snapshot>
       nemuctl shot <name> <out.png>
       nemuctl install <name> <app.apk>
       nemuctl apps <name>
@@ -128,6 +129,15 @@ case "snapshot-save":
         try Engine.saveSnapshot(inst, name: args[1]) { print($0) }
     } catch {
         FileHandle.standardError.write(Data("snapshot save failed: \(error.localizedDescription)\n".utf8))
+        exit(1)
+    }
+
+case "snapshot-delete":
+    guard args.count >= 2, let inst = find(args[0]) else { printUsage(); exit(1) }
+    do {
+        try Engine.deleteSnapshot(inst, name: args[1]) { print($0) }
+    } catch {
+        FileHandle.standardError.write(Data("snapshot delete failed: \(error.localizedDescription)\n".utf8))
         exit(1)
     }
 

@@ -645,6 +645,25 @@ final class MainController: NSObject, NSTableViewDataSource, NSTableViewDelegate
         menu.removeAllItems()
         guard let selected else { return }
         let inst = Engine.refresh(selected)
+        if menu.title == "Delete Snapshot" {
+            let names = Engine.snapshotNames(inst)
+            let usable = inst.isRunning && activeOp == nil && stoppingId == nil
+            if names.isEmpty {
+                let none = NSMenuItem(title: "No saved snapshots", action: nil, keyEquivalent: "")
+                none.isEnabled = false
+                menu.addItem(none)
+            } else {
+                for name in names {
+                    let item = NSMenuItem(title: name,
+                                          action: #selector(deleteSnapshot(_:)), keyEquivalent: "")
+                    item.target = self
+                    item.representedObject = name
+                    item.isEnabled = usable
+                    menu.addItem(item)
+                }
+            }
+            return
+        }
         let usable = activeOp == nil && stoppingId == nil && !inst.isRunning
         let cold = NSMenuItem(title: "Cold Boot (ignore snapshots)",
                               action: #selector(bootFromSnapshot(_:)), keyEquivalent: "")
@@ -665,6 +684,37 @@ final class MainController: NSObject, NSTableViewDataSource, NSTableViewDelegate
                 item.representedObject = name
                 item.isEnabled = usable
                 menu.addItem(item)
+            }
+        }
+    }
+
+    @objc func deleteSnapshot(_ sender: NSMenuItem) {
+        guard let selected, let name = sender.representedObject as? String else { return }
+        let inst = Engine.refresh(selected)
+        let box = NSAlert()
+        box.messageText = "Delete snapshot \(name)?"
+        box.informativeText = "Its saved state is removed permanently."
+        box.addButton(withTitle: "Delete")
+        box.addButton(withTitle: "Cancel")
+        guard box.runModal() == .alertFirstButtonReturn else { return }
+        uiDebug("deleteSnapshot \(name)")
+        startOperation("deleting snapshot")
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let result = Result { try Engine.deleteSnapshot(inst, name: name) { phase in
+                DispatchQueue.main.async {
+                    guard let self, self.activeOp == "deleting snapshot" else { return }
+                    self.opPhase = phase
+                }
+            } }
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.finishOperation()
+                switch result {
+                case .success:
+                    self.setStatus("deleted snapshot \(name)", hold: 4)
+                case .failure(let error):
+                    self.alert("Delete snapshot failed", error.localizedDescription)
+                }
             }
         }
     }
@@ -1150,8 +1200,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                                   action: #selector(MainController.saveSnapshotAs), keyEquivalent: "s")
         saveItem.keyEquivalentModifierMask = [.command, .shift]
         instanceMenu.addItem(saveItem)
+        let deleteSnapItem = NSMenuItem(title: "Delete Snapshot", action: nil, keyEquivalent: "")
+        let deleteSnapMenu = NSMenu(title: "Delete Snapshot")
+        deleteSnapMenu.autoenablesItems = false
+        deleteSnapMenu.delegate = controller
+        deleteSnapItem.submenu = deleteSnapMenu
+        instanceMenu.addItem(deleteSnapItem)
         let snapshotItem = NSMenuItem(title: "Boot From Snapshot", action: nil, keyEquivalent: "")
         let snapshotMenu = NSMenu(title: "Boot From Snapshot")
+        snapshotMenu.autoenablesItems = false
         snapshotMenu.delegate = controller
         snapshotItem.submenu = snapshotMenu
         instanceMenu.addItem(snapshotItem)

@@ -498,14 +498,17 @@ public enum Engine {
         return dest
     }
 
-    /// Saves the running guest to a named snapshot through the emulator console.
-    public static func saveSnapshot(_ instance: Instance, name raw: String,
-                                    progress: ((String) -> Void)? = nil) throws {
+    private static func validateSnapshotName(_ raw: String) throws -> String {
         let name = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard name.range(of: "^[A-Za-z0-9_.-]+$", options: .regularExpression) != nil else {
             throw NSError(domain: "Nemu", code: 2, userInfo: [
                 NSLocalizedDescriptionKey: "Snapshot name may only contain letters, digits, dot, dash and underscore"])
         }
+        return name
+    }
+
+    /// Runs one command through the emulator console and returns its output.
+    private static func consoleCommand(_ instance: Instance, _ command: String) throws -> String {
         let tokenURL = FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent(".emulator_console_auth_token")
         guard let token = try? String(contentsOf: tokenURL, encoding: .utf8)
@@ -513,7 +516,6 @@ public enum Engine {
             throw NSError(domain: "Nemu", code: 3, userInfo: [
                 NSLocalizedDescriptionKey: "Emulator console auth token not found"])
         }
-        progress?("saving snapshot")
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/nc")
         process.arguments = ["-w", "300", "127.0.0.1", String(instance.port)]
@@ -524,16 +526,41 @@ public enum Engine {
         process.standardError = Pipe()
         try process.run()
         input.fileHandleForWriting.write(
-            "auth \(token)\r\navd snapshot save \(name)\r\nquit\r\n".data(using: .utf8)!)
+            "auth \(token)\r\n\(command)\r\nquit\r\n".data(using: .utf8)!)
         try? input.fileHandleForWriting.close()
         let data = output.fileHandleForReading.readDataToEndOfFile()
         process.waitUntilExit()
-        let text = String(data: data, encoding: .utf8) ?? ""
+        return String(data: data, encoding: .utf8) ?? ""
+    }
+
+    /// Saves the running guest to a named snapshot through the emulator console.
+    public static func saveSnapshot(_ instance: Instance, name raw: String,
+                                    progress: ((String) -> Void)? = nil) throws {
+        let name = try validateSnapshotName(raw)
+        progress?("saving snapshot")
+        let text = try consoleCommand(instance, "avd snapshot save \(name)")
         guard text.contains("OK"), !text.contains("KO") else {
             throw NSError(domain: "Nemu", code: 4, userInfo: [
                 NSLocalizedDescriptionKey: text.isEmpty ? "No response from the emulator console" : text])
         }
         progress?("saved snapshot \(name)")
+    }
+
+    /// Deletes a stored snapshot through the emulator console.
+    public static func deleteSnapshot(_ instance: Instance, name raw: String,
+                                      progress: ((String) -> Void)? = nil) throws {
+        let name = try validateSnapshotName(raw)
+        guard Engine.refresh(instance).isRunning else {
+            throw NSError(domain: "Nemu", code: 5, userInfo: [
+                NSLocalizedDescriptionKey: "Boot the instance first: snapshots are deleted through the emulator console"])
+        }
+        progress?("deleting snapshot")
+        let text = try consoleCommand(instance, "avd snapshot del \(name)")
+        guard text.contains("OK"), !text.contains("KO") else {
+            throw NSError(domain: "Nemu", code: 6, userInfo: [
+                NSLocalizedDescriptionKey: text.isEmpty ? "No response from the emulator console" : text])
+        }
+        progress?("deleted snapshot \(name)")
     }
 
     public static func snapshotNames(_ instance: Instance) -> [String] {
