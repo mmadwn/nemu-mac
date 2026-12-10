@@ -39,6 +39,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate {
         window.delegate = self
         window.contentView = surface
         installFullscreenButton(on: window)
+        installHardwareButtons(on: surface)
         surface.deviceWidth = instance.width
         surface.deviceHeight = instance.height
         surface.onToggleFullscreen = { [weak self] in self?.toggleFullscreen() }
@@ -168,6 +169,52 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate {
     func windowDidExitFullScreen(_ notification: Notification) {
         updateFullscreenButton(false)
         window?.makeFirstResponder(surface)
+    }
+
+    private func installHardwareButtons(on view: NSView) {
+        let specs: [(String, String, Int32)] = [
+            ("arrow.left", "Back", 158),
+            ("house", "Home", 102),
+            ("square.on.square", "Recents", 580),
+            ("speaker.minus", "Volume Down", 114),
+            ("speaker.plus", "Volume Up", 115),
+        ]
+        let stack = NSStackView()
+        stack.spacing = 6
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        for (symbol, label, code) in specs {
+            let button = NSButton()
+            button.image = NSImage(systemSymbolName: symbol, accessibilityDescription: label)
+            button.imagePosition = .imageOnly
+            button.bezelStyle = .texturedRounded
+            button.toolTip = label
+            button.tag = Int(code)
+            button.target = self
+            button.action = #selector(sendHardwareKey(_:))
+            button.setAccessibilityLabel(label)
+            button.translatesAutoresizingMaskIntoConstraints = false
+            button.widthAnchor.constraint(equalToConstant: 30).isActive = true
+            button.heightAnchor.constraint(equalToConstant: 24).isActive = true
+            stack.addArrangedSubview(button)
+        }
+        view.addSubview(stack)
+        NSLayoutConstraint.activate([
+            stack.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 10),
+            stack.topAnchor.constraint(equalTo: view.topAnchor, constant: 10),
+        ])
+    }
+
+    @objc private func sendHardwareKey(_ sender: NSButton) {
+        // Volume keys are flaky through the gRPC evdev path on this engine, so
+        // they go through adb where the Android keycode is explicit.
+        if sender.tag == 114 || sender.tag == 115 {
+            let android = sender.tag == 114 ? 25 : 24
+            DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+                _ = try? self?.adb?.shell("input keyevent \(android)")
+            }
+            return
+        }
+        link?.key(keyCode: Int32(sender.tag))
     }
 
     func toggleFullscreen() {
