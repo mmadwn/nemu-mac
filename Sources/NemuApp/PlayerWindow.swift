@@ -242,6 +242,7 @@ final class PlayerSurface: NSView {
     private(set) var hasFrame = false
     private var dragging = false
     private var pressedKeys = Set<String>()
+    private var scrollingMouseKeys = Set<String>()
     private var stickActive = false
     private var buttonPointerIDs: [String: Int32] = [:]
     private lazy var overlay = KeymapOverlay(keymap: keymap)
@@ -318,6 +319,10 @@ final class PlayerSurface: NSView {
             message.centerYAnchor.constraint(equalTo: centerYAnchor),
         ])
         overlay.frame = bounds
+        overlay.onChange = { [weak self] in
+            guard let self else { return }
+            self.keymap = self.overlay.keymap
+        }
         addSubview(overlay)
         registerForDraggedTypes([])
     }
@@ -560,6 +565,70 @@ final class PlayerSurface: NSView {
     override func mouseUp(with event: NSEvent) {
         dragging = false
         if let (x, y) = mapped(event) { onTouch?(x, y, 0, 1) }
+    }
+
+    override func rightMouseDown(with event: NSEvent) {
+        if let key = keymap.mouse["right"], handleMapping(key, down: true) {
+            debugInput("mouse right -> \(key) down")
+            return
+        }
+        super.rightMouseDown(with: event)
+    }
+
+    override func rightMouseUp(with event: NSEvent) {
+        if let key = keymap.mouse["right"] {
+            _ = handleMapping(key, down: false)
+            debugInput("mouse right -> \(key) up")
+            return
+        }
+        super.rightMouseUp(with: event)
+    }
+
+    override func otherMouseDown(with event: NSEvent) {
+        let name: String?
+        switch event.buttonNumber {
+        case 2: name = "middle"
+        case 3: name = "back"
+        case 4: name = "forward"
+        default: name = nil
+        }
+        if let name, let key = keymap.mouse[name], handleMapping(key, down: true) {
+            debugInput("mouse \(name) -> \(key) down")
+            return
+        }
+        super.otherMouseDown(with: event)
+    }
+
+    override func otherMouseUp(with event: NSEvent) {
+        let name: String?
+        switch event.buttonNumber {
+        case 2: name = "middle"
+        case 3: name = "back"
+        case 4: name = "forward"
+        default: name = nil
+        }
+        if let name, let key = keymap.mouse[name] {
+            _ = handleMapping(key, down: false)
+            debugInput("mouse \(name) -> \(key) up")
+            return
+        }
+        super.otherMouseUp(with: event)
+    }
+
+    override func scrollWheel(with event: NSEvent) {
+        let name = event.scrollingDeltaY > 0 ? "scrollUp" : "scrollDown"
+        guard let key = keymap.mouse[name] else {
+            super.scrollWheel(with: event)
+            return
+        }
+        guard scrollingMouseKeys.insert(name).inserted else { return }
+        _ = handleMapping(key, down: true)
+        debugInput("mouse \(name) -> \(key) down")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { [weak self] in
+            guard let self else { return }
+            _ = self.handleMapping(key, down: false)
+            self.scrollingMouseKeys.remove(name)
+        }
     }
 
     override func keyDown(with event: NSEvent) {

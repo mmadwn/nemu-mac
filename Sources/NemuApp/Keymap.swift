@@ -68,19 +68,23 @@ struct Keymap: Codable, Equatable {
 
     var stick: Stick?
     var buttons: [Button]
+    /// Mouse button or wheel direction -> key used by stick/buttons, e.g. "right": "j".
+    var mouse: [String: String]
 
     init(stick: Stick? = Stick(), buttons: [Button] = [
         Button(label: "Attack", key: "j", x: 0.88, y: 0.30, radius: 0.05),
         Button(label: "Jump", key: "space", x: 0.72, y: 0.20, radius: 0.045),
-    ]) {
+    ], mouse: [String: String] = [:]) {
         self.stick = stick
         self.buttons = buttons
+        self.mouse = mouse
     }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         self.stick = try c.decodeIfPresent(Stick.self, forKey: .stick)
         self.buttons = try c.decodeIfPresent([Button].self, forKey: .buttons) ?? Keymap().buttons
+        self.mouse = try c.decodeIfPresent([String: String].self, forKey: .mouse) ?? [:]
     }
 
     static func load(for avd: String) -> Keymap {
@@ -169,7 +173,7 @@ final class KeymapOverlay: NSView {
     override func draw(_ dirtyRect: NSRect) {
         guard bounds.width > 0, bounds.height > 0, !isHidden else { return }
 
-        let banner = "Keymap · drag controls · ⌘K to close"
+        let banner = "Keymap · drag · right/middle-click binds mouse · ⌘K to close"
         let attrs: [NSAttributedString.Key: Any] = [
             .font: NSFont.systemFont(ofSize: 12, weight: .medium),
             .foregroundColor: NSColor.white,
@@ -213,6 +217,62 @@ final class KeymapOverlay: NSView {
             circle.lineWidth = 1.5
             circle.stroke()
             drawLabel(button.label, at: NSPoint(x: center.x, y: center.y - 6))
+            let codes = mouseCodes(for: button.key)
+            if !codes.isEmpty {
+                let attrs: [NSAttributedString.Key: Any] = [
+                    .font: NSFont.systemFont(ofSize: 10, weight: .bold),
+                    .foregroundColor: NSColor.systemOrange,
+                ]
+                (codes as NSString).draw(at: NSPoint(x: center.x + r * 0.6, y: center.y + r * 0.6),
+                                         withAttributes: attrs)
+            }
+        }
+    }
+
+    private func mouseCodes(for key: String) -> String {
+        let codes: [(String, String)] = [
+            ("right", "R"), ("middle", "M"), ("back", "B"),
+            ("forward", "F"), ("scrollUp", "↑"), ("scrollDown", "↓"),
+        ]
+        return codes.compactMap { keymap.mouse[$0.0] == key ? $0.1 : nil }.joined(separator: " ")
+    }
+
+    private func bindMouseButton(_ name: String, at p: NSPoint) {
+        guard case .button(let index)? = target(at: p) else {
+            if ProcessInfo.processInfo.environment["NEMU_INPUT_DEBUG"] != nil {
+                FileHandle.standardError.write("mouse bind \(name): no control at \(p)\n".data(using: .utf8)!)
+            }
+            return
+        }
+        let key = keymap.buttons[index].key
+        if keymap.mouse[name] == key {
+            keymap.mouse.removeValue(forKey: name)
+        } else {
+            keymap.mouse[name] = key
+        }
+        if ProcessInfo.processInfo.environment["NEMU_INPUT_DEBUG"] != nil {
+            FileHandle.standardError.write("mouse bind \(name) -> \(key)\n".data(using: .utf8)!)
+        }
+        onChange?()
+        needsDisplay = true
+    }
+
+    override func rightMouseDown(with event: NSEvent) {
+        bindMouseButton("right", at: convert(event.locationInWindow, from: nil))
+    }
+
+    override func otherMouseDown(with event: NSEvent) {
+        let name: String?
+        switch event.buttonNumber {
+        case 2: name = "middle"
+        case 3: name = "back"
+        case 4: name = "forward"
+        default: name = nil
+        }
+        if let name {
+            bindMouseButton(name, at: convert(event.locationInWindow, from: nil))
+        } else {
+            super.otherMouseDown(with: event)
         }
     }
 
