@@ -203,6 +203,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate {
             ("square.on.square", "Recents", 580),
             ("speaker.minus", "Volume Down", 114),
             ("speaker.plus", "Volume Up", 115),
+            ("camera", "Screenshot", -1),
         ]
         let stack = NSStackView()
         stack.spacing = 6
@@ -231,6 +232,10 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate {
     }
 
     @objc private func sendHardwareKey(_ sender: NSButton) {
+        if sender.tag == -1 {
+            takeScreenshot()
+            return
+        }
         // Volume keys are flaky through the gRPC evdev path on this engine, so
         // they go through adb where the Android keycode is explicit.
         if sender.tag == 114 || sender.tag == 115 {
@@ -241,6 +246,63 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate {
             return
         }
         link?.key(keyCode: Int32(sender.tag))
+    }
+
+    private func takeScreenshot() {
+        guard let adbPath = Sdk.adb?.path else { return }
+        let serial = instance.serial
+        let name = instance.name
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: adbPath)
+            process.arguments = ["-s", serial, "exec-out", "screencap", "-p"]
+            let output = Pipe()
+            process.standardOutput = output
+            process.standardError = Pipe()
+            do {
+                try process.run()
+            } catch {
+                return
+            }
+            let data = output.fileHandleForReading.readDataToEndOfFile()
+            process.waitUntilExit()
+            guard process.terminationStatus == 0, !data.isEmpty else { return }
+            let fm = FileManager.default
+            let dir = fm.homeDirectoryForCurrentUser
+                .appendingPathComponent("Pictures/Nemu Screenshots")
+            try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
+            let formatter = DateFormatter()
+            formatter.locale = Locale(identifier: "en_US_POSIX")
+            formatter.dateFormat = "yyyyMMdd-HHmmss"
+            let safe = name.replacingOccurrences(of: "/", with: "-")
+            let file = dir.appendingPathComponent("\(safe)-\(formatter.string(from: Date())).png")
+            do {
+                try data.write(to: file)
+            } catch {
+                return
+            }
+            DispatchQueue.main.async {
+                self?.flashSaved(file.lastPathComponent)
+            }
+        }
+    }
+
+    private func flashSaved(_ name: String) {
+        guard let view = window?.contentView else { return }
+        let label = NSTextField(labelWithString: "Saved \(name)")
+        label.font = .systemFont(ofSize: 11, weight: .medium)
+        label.textColor = .white
+        label.drawsBackground = true
+        label.backgroundColor = NSColor.black.withAlphaComponent(0.65)
+        label.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(label)
+        NSLayoutConstraint.activate([
+            label.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 12),
+            label.topAnchor.constraint(equalTo: view.topAnchor, constant: 44),
+        ])
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) {
+            label.removeFromSuperview()
+        }
     }
 
     func toggleFullscreen() {
