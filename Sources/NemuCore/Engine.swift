@@ -563,14 +563,59 @@ public enum Engine {
         progress?("deleted snapshot \(name)")
     }
 
-    public static func snapshotNames(_ instance: Instance) -> [String] {
+    public struct SnapshotInfo {
+        public let name: String
+        public let bytes: UInt64
+        public let modified: Date?
+
+        public var sizeLabel: String {
+            let gb = Double(bytes) / 1_000_000_000
+            if gb >= 1 { return String(format: "%.1f GB", gb) }
+            return String(format: "%.0f MB", Double(bytes) / 1_000_000)
+        }
+
+        public var label: String {
+            guard let modified else { return name + " — " + sizeLabel }
+            let formatter = DateFormatter()
+            formatter.locale = Locale(identifier: "en_US_POSIX")
+            formatter.dateFormat = "yyyy-MM-dd HH:mm"
+            return name + " — " + sizeLabel + " · " + formatter.string(from: modified)
+        }
+    }
+
+    public static func snapshotInfos(_ instance: Instance) -> [SnapshotInfo] {
         let dir = instance.avdDir.appendingPathComponent("snapshots")
-        let names = (try? FileManager.default.contentsOfDirectory(atPath: dir.path)) ?? []
-        return names.filter { name in
-            var isDir: ObjCBool = false
+        let fm = FileManager.default
+        let names = (try? fm.contentsOfDirectory(atPath: dir.path)) ?? []
+        var infos: [SnapshotInfo] = []
+        for name in names {
             let path = dir.appendingPathComponent(name).path
-            return FileManager.default.fileExists(atPath: path, isDirectory: &isDir) && isDir.boolValue
-        }.sorted()
+            var isDir: ObjCBool = false
+            guard fm.fileExists(atPath: path, isDirectory: &isDir), isDir.boolValue else { continue }
+            let attrs = try? fm.attributesOfItem(atPath: path)
+            var bytes: UInt64 = 0
+            var newest: Date?
+            if let enumerator = fm.enumerator(atPath: path) {
+                while let item = enumerator.nextObject() as? String {
+                    let full = (path as NSString).appendingPathComponent(item)
+                    guard let fileAttrs = try? fm.attributesOfItem(atPath: full) else { continue }
+                    if let size = fileAttrs[.size] as? NSNumber {
+                        bytes += size.uint64Value
+                    }
+                    if let date = fileAttrs[.modificationDate] as? Date,
+                       newest == nil || date > newest! {
+                        newest = date
+                    }
+                }
+            }
+            infos.append(SnapshotInfo(name: name, bytes: bytes,
+                                      modified: newest ?? (attrs?[.modificationDate] as? Date)))
+        }
+        return infos.sorted { $0.name < $1.name }
+    }
+
+    public static func snapshotNames(_ instance: Instance) -> [String] {
+        snapshotInfos(instance).map { $0.name }
     }
 
     @discardableResult

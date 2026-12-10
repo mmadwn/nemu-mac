@@ -646,18 +646,18 @@ final class MainController: NSObject, NSTableViewDataSource, NSTableViewDelegate
         guard let selected else { return }
         let inst = Engine.refresh(selected)
         if menu.title == "Delete Snapshot" {
-            let names = Engine.snapshotNames(inst)
+            let infos = Engine.snapshotInfos(inst)
             let usable = inst.isRunning && activeOp == nil && stoppingId == nil
-            if names.isEmpty {
+            if infos.isEmpty {
                 let none = NSMenuItem(title: "No saved snapshots", action: nil, keyEquivalent: "")
                 none.isEnabled = false
                 menu.addItem(none)
             } else {
-                for name in names {
-                    let item = NSMenuItem(title: name,
+                for info in infos {
+                    let item = NSMenuItem(title: info.label,
                                           action: #selector(deleteSnapshot(_:)), keyEquivalent: "")
                     item.target = self
-                    item.representedObject = name
+                    item.representedObject = info.name
                     item.isEnabled = usable
                     menu.addItem(item)
                 }
@@ -670,18 +670,18 @@ final class MainController: NSObject, NSTableViewDataSource, NSTableViewDelegate
         cold.target = self
         cold.isEnabled = usable
         menu.addItem(cold)
-        let names = Engine.snapshotNames(inst)
-        if names.isEmpty {
+        let infos = Engine.snapshotInfos(inst)
+        if infos.isEmpty {
             let none = NSMenuItem(title: "No saved snapshots", action: nil, keyEquivalent: "")
             none.isEnabled = false
             menu.addItem(none)
         } else {
             menu.addItem(.separator())
-            for name in names {
-                let item = NSMenuItem(title: name,
+            for info in infos {
+                let item = NSMenuItem(title: info.label,
                                       action: #selector(bootFromSnapshot(_:)), keyEquivalent: "")
                 item.target = self
-                item.representedObject = name
+                item.representedObject = info.name
                 item.isEnabled = usable
                 menu.addItem(item)
             }

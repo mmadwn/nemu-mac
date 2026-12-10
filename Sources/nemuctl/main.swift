@@ -143,9 +143,9 @@ case "snapshot-delete":
 
 case "snapshots":
     guard let inst = find(args.first ?? "") else { exit(1) }
-    let names = Engine.snapshotNames(inst)
-    if names.isEmpty { print("no snapshots") }
-    for name in names { print(name) }
+    let infos = Engine.snapshotInfos(inst)
+    if infos.isEmpty { print("no snapshots") }
+    for info in infos { print(info.label) }
 
 case "rename":
     guard args.count >= 2, let inst = find(args[0]) else { printUsage(); exit(1) }
