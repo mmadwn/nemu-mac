@@ -498,6 +498,44 @@ public enum Engine {
         return dest
     }
 
+    /// Saves the running guest to a named snapshot through the emulator console.
+    public static func saveSnapshot(_ instance: Instance, name raw: String,
+                                    progress: ((String) -> Void)? = nil) throws {
+        let name = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard name.range(of: "^[A-Za-z0-9_.-]+$", options: .regularExpression) != nil else {
+            throw NSError(domain: "Nemu", code: 2, userInfo: [
+                NSLocalizedDescriptionKey: "Snapshot name may only contain letters, digits, dot, dash and underscore"])
+        }
+        let tokenURL = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent(".emulator_console_auth_token")
+        guard let token = try? String(contentsOf: tokenURL, encoding: .utf8)
+            .trimmingCharacters(in: .whitespacesAndNewlines), !token.isEmpty else {
+            throw NSError(domain: "Nemu", code: 3, userInfo: [
+                NSLocalizedDescriptionKey: "Emulator console auth token not found"])
+        }
+        progress?("saving snapshot")
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/nc")
+        process.arguments = ["-w", "300", "127.0.0.1", String(instance.port)]
+        let input = Pipe()
+        let output = Pipe()
+        process.standardInput = input
+        process.standardOutput = output
+        process.standardError = Pipe()
+        try process.run()
+        input.fileHandleForWriting.write(
+            "auth \(token)\r\navd snapshot save \(name)\r\nquit\r\n".data(using: .utf8)!)
+        try? input.fileHandleForWriting.close()
+        let data = output.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        let text = String(data: data, encoding: .utf8) ?? ""
+        guard text.contains("OK"), !text.contains("KO") else {
+            throw NSError(domain: "Nemu", code: 4, userInfo: [
+                NSLocalizedDescriptionKey: text.isEmpty ? "No response from the emulator console" : text])
+        }
+        progress?("saved snapshot \(name)")
+    }
+
     public static func snapshotNames(_ instance: Instance) -> [String] {
         let dir = instance.avdDir.appendingPathComponent("snapshots")
         let names = (try? FileManager.default.contentsOfDirectory(atPath: dir.path)) ?? []

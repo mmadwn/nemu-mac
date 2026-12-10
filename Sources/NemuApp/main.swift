@@ -38,7 +38,7 @@ func button(_ title: String, target: AnyObject, action: Selector) -> NSButton {
 
 // MARK: - Main controller
 
-final class MainController: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSWindowDelegate, NSMenuDelegate {
+final class MainController: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSWindowDelegate, NSMenuDelegate, NSMenuItemValidation {
     let window: NSWindow
     private let split = NSSplitView()
     private let instanceTable = NSTableView()
@@ -669,6 +669,51 @@ final class MainController: NSObject, NSTableViewDataSource, NSTableViewDelegate
         }
     }
 
+    @objc func saveSnapshotAs() {
+        guard let inst = selected else { return }
+        let live = Engine.refresh(inst)
+        guard live.isRunning, activeOp == nil, stoppingId == nil else { return }
+        let box = NSAlert()
+        box.messageText = "Save snapshot of \(live.name)"
+        box.informativeText = "Saves the running guest under a name you can boot from later."
+        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 260, height: 24))
+        field.placeholderString = "snapshot name"
+        box.accessoryView = field
+        box.window.initialFirstResponder = field
+        box.addButton(withTitle: "Save")
+        box.addButton(withTitle: "Cancel")
+        guard box.runModal() == .alertFirstButtonReturn else { return }
+        let name = field.stringValue
+        uiDebug("saveSnapshot \(live.name) as \(name)")
+        startOperation("saving snapshot")
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let result = Result { try Engine.saveSnapshot(live, name: name) { phase in
+                DispatchQueue.main.async {
+                    guard let self, self.activeOp == "saving snapshot" else { return }
+                    self.opPhase = phase
+                }
+            } }
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.finishOperation()
+                switch result {
+                case .success:
+                    self.setStatus("saved snapshot \(name)", hold: 4)
+                case .failure(let error):
+                    self.alert("Snapshot failed", error.localizedDescription)
+                }
+            }
+        }
+    }
+
+    func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+        if menuItem.action == #selector(saveSnapshotAs) {
+            let running = selected.map { Engine.refresh($0).isRunning } ?? false
+            return running && activeOp == nil && stoppingId == nil
+        }
+        return true
+    }
+
     @objc func bootFromSnapshot(_ sender: NSMenuItem) {
         guard let selected else { return }
         let inst = Engine.refresh(selected)
@@ -1038,6 +1083,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
            let item = menu.item(withTitle: "Show Log") {
             item.target = controller
         }
+        if let menu = NSApp.mainMenu?.item(withTitle: "Instance")?.submenu,
+           let item = menu.item(withTitle: "Save Snapshot As…") {
+            item.target = controller
+        }
         if let menu = NSApp.mainMenu?.item(withTitle: "View")?.submenu,
            let item = menu.item(withTitle: "Toggle Fullscreen") {
             item.target = controller
@@ -1097,6 +1146,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let logItem = NSMenuItem(title: "Show Log",
                                  action: #selector(MainController.showLogs), keyEquivalent: "l")
         instanceMenu.addItem(logItem)
+        let saveItem = NSMenuItem(title: "Save Snapshot As…",
+                                  action: #selector(MainController.saveSnapshotAs), keyEquivalent: "s")
+        saveItem.keyEquivalentModifierMask = [.command, .shift]
+        instanceMenu.addItem(saveItem)
         let snapshotItem = NSMenuItem(title: "Boot From Snapshot", action: nil, keyEquivalent: "")
         let snapshotMenu = NSMenu(title: "Boot From Snapshot")
         snapshotMenu.delegate = controller
