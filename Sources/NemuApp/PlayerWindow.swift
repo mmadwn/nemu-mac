@@ -204,6 +204,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate {
             ("speaker.minus", "Volume Down", 114),
             ("speaker.plus", "Volume Up", 115),
             ("camera", "Screenshot", -1),
+            ("power", "Power", -2),
         ]
         let stack = NSStackView()
         stack.spacing = 6
@@ -234,6 +235,12 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate {
     @objc private func sendHardwareKey(_ sender: NSButton) {
         if sender.tag == -1 {
             takeScreenshot()
+            return
+        }
+        if sender.tag == -2 {
+            DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+                _ = try? self?.adb?.shell("input keyevent 26")
+            }
             return
         }
         // Volume keys are flaky through the gRPC evdev path on this engine, so
