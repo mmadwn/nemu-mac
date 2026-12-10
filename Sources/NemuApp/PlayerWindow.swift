@@ -22,6 +22,9 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate {
     private let rotationQueue = DispatchQueue(label: "nemu.player.rotation")
     private var rotationTick = 0
     private var fullscreenButton: NSButton?
+    private var hardwareBar: NSStackView?
+    private var hardwareHideWork: DispatchWorkItem?
+    private var inFullscreen = false
 
     init(instance: Instance) {
         self.instance = instance
@@ -40,6 +43,8 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate {
         window.contentView = surface
         installFullscreenButton(on: window)
         installHardwareButtons(on: surface)
+        surface.onMouseActivity = { [weak self] in self?.revealHardwareBar() }
+        window.acceptsMouseMovedEvents = true
         surface.deviceWidth = instance.width
         surface.deviceHeight = instance.height
         surface.onToggleFullscreen = { [weak self] in self?.toggleFullscreen() }
@@ -164,11 +169,31 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate {
     func windowDidEnterFullScreen(_ notification: Notification) {
         updateFullscreenButton(true)
         window?.makeFirstResponder(surface)
+        inFullscreen = true
+        hardwareHideWork?.cancel()
+        hardwareHideWork = nil
+        hardwareBar?.isHidden = true
     }
 
     func windowDidExitFullScreen(_ notification: Notification) {
         updateFullscreenButton(false)
         window?.makeFirstResponder(surface)
+        inFullscreen = false
+        hardwareHideWork?.cancel()
+        hardwareHideWork = nil
+        hardwareBar?.isHidden = false
+    }
+
+    private func revealHardwareBar() {
+        guard inFullscreen else {
+            hardwareBar?.isHidden = false
+            return
+        }
+        hardwareBar?.isHidden = false
+        hardwareHideWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in self?.hardwareBar?.isHidden = true }
+        hardwareHideWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.5, execute: work)
     }
 
     private func installHardwareButtons(on view: NSView) {
@@ -198,6 +223,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate {
             stack.addArrangedSubview(button)
         }
         view.addSubview(stack)
+        hardwareBar = stack
         NSLayoutConstraint.activate([
             stack.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 10),
             stack.topAnchor.constraint(equalTo: view.topAnchor, constant: 10),
@@ -282,6 +308,7 @@ final class PlayerSurface: NSView {
     var onSaveKeymap: (() -> Void)?
     var onToggleFullscreen: (() -> Void)?
     var isFullscreenActive: (() -> Bool)?
+    var onMouseActivity: (() -> Void)?
     var displayRotationHint: Int?
     var keymap = Keymap() {
         didSet { overlay.keymap = keymap }
@@ -593,6 +620,22 @@ final class PlayerSurface: NSView {
         let uvx = a, uvy = 1 - b
         guard uvx >= 0, uvx < 1, uvy >= 0, uvy < 1 else { return nil }
         return guestPoint(Double(uvx), Double(uvy))
+    }
+
+    private var mouseTracking: NSTrackingArea?
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let mouseTracking { removeTrackingArea(mouseTracking) }
+        let area = NSTrackingArea(rect: bounds,
+                                  options: [.mouseMoved, .activeInKeyWindow, .inVisibleRect],
+                                  owner: self, userInfo: nil)
+        addTrackingArea(area)
+        mouseTracking = area
+    }
+
+    override func mouseMoved(with event: NSEvent) {
+        onMouseActivity?()
     }
 
     override func mouseDown(with event: NSEvent) {
