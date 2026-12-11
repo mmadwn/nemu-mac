@@ -21,22 +21,26 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate {
     private lazy var adb = Engine.adb(instance)
     private let rotationQueue = DispatchQueue(label: "nemu.player.rotation")
     private var rotationTick = 0
+    private var lastFrameLog = Date.distantPast
     private var fullscreenButton: NSButton?
     private var hardwareBar: NSStackView?
     private var hardwareHideWork: DispatchWorkItem?
     private var inFullscreen = false
+    private var landscapeOverride = false
 
     init(instance: Instance) {
         self.instance = instance
+        let display = Self.displaySize(Engine.adb(instance))
+            ?? (width: instance.width, height: instance.height)
         let width: CGFloat = 400
-        let height = (width * CGFloat(instance.height) / CGFloat(max(instance.width, 1))).rounded()
+        let height = (width * CGFloat(display.height) / CGFloat(max(display.width, 1))).rounded()
         let window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: width, height: height),
             styleMask: [.titled, .closable, .miniaturizable, .resizable],
             backing: .buffered, defer: false
         )
         window.title = "\(instance.name) — Nemu"
-        window.minSize = NSSize(width: 240, height: 420)
+        window.minSize = NSSize(width: 240, height: 120)
         window.center()
         super.init(window: window)
         window.delegate = self
@@ -47,6 +51,8 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate {
         window.acceptsMouseMovedEvents = true
         surface.deviceWidth = instance.width
         surface.deviceHeight = instance.height
+        surface.logicalWidth = display.width
+        surface.logicalHeight = display.height
         surface.onToggleFullscreen = { [weak self] in self?.toggleFullscreen() }
         surface.isFullscreenActive = { [weak self] in
             self?.window?.styleMask.contains(.fullScreen) ?? false
@@ -73,10 +79,18 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate {
         // Multiples of 36 keep both the aspect-ratio height and the 16-byte
         // texture row stride exact for a 720x1600-class device.
         let widthCap = ProcessInfo.processInfo.environment["NEMU_STREAM_WIDTH"].flatMap { Int($0) } ?? 576
+        // The request box follows the physical panel, not the logical display:
+        // with no captured layer the engine can only post the composed panel
+        // buffer, and stretching it into a landscape box would squash it.
         let streamWidth = max(36, min(instance.width, widthCap) / 36 * 36)
         let streamHeight = instance.height * streamWidth / max(instance.width, 1)
         link.start(width: streamWidth, height: streamHeight) { [weak self] frame in
             guard let self else { return }
+            if ProcessInfo.processInfo.environment["NEMU_INPUT_DEBUG"] != nil,
+               Date().timeIntervalSince(self.lastFrameLog) >= 1 {
+                self.lastFrameLog = Date()
+                FileHandle.standardError.write("stream frame=\(frame.width)x\(frame.height) rot=\(frame.rotation)\n".data(using: .utf8)!)
+            }
             self.surface.submit(frame: frame)
             let now = DispatchTime.now().uptimeNanoseconds
             self.statsLock.lock()
@@ -205,6 +219,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate {
             ("speaker.plus", "Volume Up", 115),
             ("camera", "Screenshot", -1),
             ("power", "Power", -2),
+            ("rotate.right", "Rotate", -3),
         ]
         let stack = NSStackView()
         stack.spacing = 6
@@ -235,6 +250,15 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate {
     @objc private func sendHardwareKey(_ sender: NSButton) {
         if sender.tag == -1 {
             takeScreenshot()
+            return
+        }
+        if sender.tag == -3 {
+            landscapeOverride.toggle()
+            let width = landscapeOverride ? instance.height : instance.width
+            let height = landscapeOverride ? instance.width : instance.height
+            DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+                _ = try? self?.adb?.shell("wm size \(width)x\(height)")
+            }
             return
         }
         if sender.tag == -2 {
@@ -316,6 +340,26 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate {
         window?.toggleFullScreen(nil)
     }
 
+    /// Logical display size. `wm size` reports an override while the instance
+    /// runs in the landscape preset, so prefer it over the physical panel.
+    static func displaySize(_ adb: Adb?) -> (width: Int, height: Int)? {
+        guard let adb, let out = try? adb.shell("wm size") else { return nil }
+        var physical: (width: Int, height: Int)?
+        var override: (width: Int, height: Int)?
+        for line in out.split(separator: "\n") {
+            let parts = line.split(separator: " ")
+            guard parts.count >= 3, parts[1] == "size:" else { continue }
+            let dims = parts[2].split(separator: "x").compactMap { Int($0) }
+            guard dims.count == 2, dims[0] > 0, dims[1] > 0 else { continue }
+            if line.hasPrefix("Override") {
+                override = (dims[0], dims[1])
+            } else if line.hasPrefix("Physical") {
+                physical = (dims[0], dims[1])
+            }
+        }
+        return override ?? physical
+    }
+
     private func refreshDisplayRotation() {
         guard let adb else { return }
         rotationQueue.async { [weak self] in
@@ -372,6 +416,9 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate {
 final class PlayerSurface: NSView {
     var deviceWidth = 720
     var deviceHeight = 1600
+    /// Logical display size; differs from the panel under `wm size` presets.
+    var logicalWidth = 0
+    var logicalHeight = 0
     var onTouch: ((_ x: Int, _ y: Int, _ pressure: Int, _ identifier: Int32) -> Void)?
     var onKey: ((Int32) -> Void)?
     var onSaveKeymap: (() -> Void)?
@@ -406,6 +453,10 @@ final class PlayerSurface: NSView {
     private var lastAppliedRotation: Double = -999
     private var lastWindowWidth = 0
     private var lastWindowHeight = 0
+    // A composed post (no captured layer) can arrive mid-transition with the
+    // panel's aspect; require the new size to persist before reshaping.
+    private var pendingWindowSize = (0, 0)
+    private var pendingWindowTicks = 0
 
     private static let shaderSource = """
     #include <metal_stdlib>
@@ -588,9 +639,22 @@ final class PlayerSurface: NSView {
 
         if abs(frame.width - lastWindowWidth) > 2
             || abs(frame.height - lastWindowHeight) > 2 {
-            lastWindowWidth = frame.width
-            lastWindowHeight = frame.height
-            applyWindowRotation(frameWidth: frame.width, frameHeight: frame.height)
+            if pendingWindowSize == (frame.width, frame.height) {
+                pendingWindowTicks += 1
+            } else {
+                pendingWindowSize = (frame.width, frame.height)
+                pendingWindowTicks = 1
+            }
+            if pendingWindowTicks >= 3 {
+                pendingWindowTicks = 0
+                pendingWindowSize = (0, 0)
+                lastWindowWidth = frame.width
+                lastWindowHeight = frame.height
+                applyWindowRotation(frameWidth: frame.width, frameHeight: frame.height)
+            }
+        } else {
+            pendingWindowSize = (0, 0)
+            pendingWindowTicks = 0
         }
         let rotatedWidth = Double(frame.width)
         let rotatedHeight = Double(frame.height)
@@ -900,11 +964,13 @@ final class PlayerSurface: NSView {
     /// Logical (on-screen) display size: touches are rotated into the panel's
     /// native portrait space by the guest, so mapping goes logical -> raw.
     private var logicalSize: (width: Int, height: Int) {
+        let lw = logicalWidth > 0 ? logicalWidth : deviceWidth
+        let lh = logicalHeight > 0 ? logicalHeight : deviceHeight
         let rotation = displayRotation
         if rotation == 90 || rotation == 270 {
-            return (deviceHeight, deviceWidth)
+            return (lh, lw)
         }
-        return (deviceWidth, deviceHeight)
+        return (lw, lh)
     }
 
     private func rawPoint(logicalX: Double, logicalY: Double) -> (Int, Int) {
@@ -927,6 +993,16 @@ final class PlayerSurface: NSView {
             ry = rawHeight - ly
         default:
             break
+        }
+        // A `wm size` preset keeps the panel upright and letterboxes the
+        // logical display inside it; map the touch into that inset.
+        if displayRotation == 0,
+           size.width != deviceWidth || size.height != deviceHeight {
+            let scale = min(rawWidth / Double(size.width), rawHeight / Double(size.height))
+            let offX = (rawWidth - Double(size.width) * scale) / 2
+            let offY = (rawHeight - Double(size.height) * scale) / 2
+            rx = offX + lx * scale
+            ry = offY + ly * scale
         }
         rx = min(max(rx, 0), rawWidth - 1)
         ry = min(max(ry, 0), rawHeight - 1)
