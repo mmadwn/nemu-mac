@@ -1,0 +1,33 @@
+From 1c9321a540a2b3ac22126cc9be68ac7f3a340c06 Mon Sep 17 00:00:00 2001
+From: mmadwn <muh.rdwan.u@gmail.com>
+Date: Fri, 11 Dec 2026 10:01:04 +0700
+Subject: [PATCH 2/2] build: raise vendored cmake_minimum_required to 3.5
+
+- Modern CMake rejects the 3.0/3.1 floors in json and libpng.
+---
+ android/third_party/json/CMakeLists.txt   | 2 +-
+ android/third_party/libpng/CMakeLists.txt | 4 ++--
+ 2 files changed, 3 insertions(+), 3 deletions(-)
+
+diff --git a/android/third_party/json/CMakeLists.txt b/android/third_party/json/CMakeLists.txt
+index 9d7c2c13..3b952e8d 100644
+--- a/android/third_party/json/CMakeLists.txt
++++ b/android/third_party/json/CMakeLists.txt
+@@ -1,4 +1,4 @@
+-cmake_minimum_required(VERSION 3.1)
++cmake_minimum_required(VERSION 3.5)
+ 
+ #
+ # PROJECT name and version
+diff --git a/android/third_party/libpng/CMakeLists.txt b/android/third_party/libpng/CMakeLists.txt
+index c251df06..25cb8f6c 100644
+--- a/android/third_party/libpng/CMakeLists.txt
++++ b/android/third_party/libpng/CMakeLists.txt
+@@ -1,5 +1,5 @@
+-cmake_minimum_required(VERSION 3.0.2)
+-cmake_policy(VERSION 3.0.2)
++cmake_minimum_required(VERSION 3.5)
++cmake_policy(VERSION 3.5)
+ project(libpng)
+ set(PNG_SRC_DIR ${ANDROID_QEMU2_TOP_DIR}/../libpng/)
+ 
