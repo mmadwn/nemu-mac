@@ -73,7 +73,7 @@ Results:
 | Same stress, single instance (earlier) | 2,774 dispatch/s → **−18%** with a second instance + game load |
 | Stream, Test | every 30 s sample served a frame (`nemuctl shot`), PNG 1.02 → 1.13 MB as the race animated |
 | Stream, EngineTest | served a static 772 KB frame each sample |
-| Engine processes | 0.79–0.88 CPU (ps), RSS 0.66 → 1.01 GB each |
+| Engine processes | 0.64–0.88 CPU (ps); RSS swung 0.10–1.01 GB per engine (page cache/reclaim), no monotonic growth |
 | Host swap | 8.4 GB used at the start of the window, 8.0 GB at the end (system-wide, not engine-only) |
 | Crashes / fatals | none in either engine log |
 | Shutdown | both reported `Not saving state` (Vulkan instance seen); the stored snapshot was **kept**, not deleted (`snapshot-skip-keep`) |
