@@ -1,0 +1,28 @@
+From 453ffd0f9a72f52c37763a64dfd1f0005d2db14e Mon Sep 17 00:00:00 2001
+From: mmadwn <muh.rdwan.u@gmail.com>
+Date: Sat, 12 Dec 2026 10:09:00 +0700
+Subject: [PATCH 1/1] fix(quickboot): keep the last snapshot when a save is
+ skipped
+
+- A non-allowlisted Vulkan instance (vkjson, Chrome, Play services) sets the
+  save-skip reason; deleting the stored snapshot then makes quick boot
+  unrecoverable, while a crash or SIGKILL leaves it in place anyway.
+---
+ android/android-emu/android/snapshot/Quickboot.cpp | 4 +++-
+ 1 file changed, 3 insertions(+), 1 deletion(-)
+
+diff --git a/android/android-emu/android/snapshot/Quickboot.cpp b/android/android-emu/android/snapshot/Quickboot.cpp
+index 05484406..49b62683 100644
+--- a/android/android-emu/android/snapshot/Quickboot.cpp
++++ b/android/android-emu/android/snapshot/Quickboot.cpp
+@@ -726,7 +726,9 @@ bool Quickboot::save(std::string_view name) {
+         dwarning(
+                 "Not saving state: current state "
+                 "does not support snapshotting");
+-        Snapshotter::get().deleteSnapshot(c_str(name));
++        // Nemu: keep the snapshot from the last successful save. A crash or
++        // SIGKILL leaves it in place the same way, and deleting it here makes
++        // the loss permanent even when the new state is what is incompatible.
+         SnapshotSkipReason vmReason = mVmOps.getSkipSnapshotSaveReason();
+         FailureReason statReason = FailureReason::Empty;
+         switch (vmReason) {

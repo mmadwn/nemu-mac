@@ -22,10 +22,10 @@ if [ ! -f "$OBJS/build.ninja" ]; then
     exit 1
 fi
 
-PATCH="$ROOT/tools/engine-patches/display-oriented.sh"
-if [ -x "$PATCH" ]; then
+for PATCH in "$ROOT"/tools/engine-patches/*.sh; do
+    [ -x "$PATCH" ] || continue
     "$PATCH"
-fi
+done
 
 ninja -C "$OBJS" -j "$JOBS" install_prep/all
 
