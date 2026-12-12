@@ -80,3 +80,35 @@ Results:
 
 Limit: no downloadable Vulkan game APK was found for this image, so Vulkan here is a
 sustained compute load (ALU + buffer traffic) rather than a fill-rate rendering game.
+
+## Vulkan graphics fill stress (2026-12-12)
+
+`tools/gpu-offbench/vkgfx` renders a full-screen triangle N times into an
+offscreen 1024×1024 RGBA8 image in one render pass over the guest Vulkan stack
+(`vulkan.ranchu.so` → gfxstream → MoltenVK), with a 64-FMA fragment shader and a
+per-draw push constant. One pixel is read back afterwards; a non-zero value
+proves the fragment shader ran.
+
+| Draws per frame | Shaded pixels/s | Frames/s |
+|---|---|---|
+| 8 | 5.6 Gpix/s | 672 |
+| 32 | 29–53 Gpix/s | 855–1591 |
+| 256 | 298 Gpix/s | 1111 |
+| 1024 | 415 Gpix/s | 387 |
+
+Readback after a run: `px=10,13,17,255` (non-zero → shading happened).
+
+Read this as an **upper bound on rasterization**, not a fill-rate figure:
+
+- the count includes overdraw inside a single pass, and a tiled GPU keeps each
+  tile on-chip until the pass ends (no DRAM write per draw);
+- the shader is cheap, so this is not ALU-bound either;
+- the same stack was suspiciously fast at high draw counts (throughput grows
+  with draws/frame), which points at tile-level overdraw merging rather than
+  raw pixel work;
+- additive blending (to force ROP read-modify-write) returned an empty readback
+  on this stack, so blending stays off.
+
+For game-like fill behaviour use a real game (Minetest/STK measurements above);
+vkgfx is for comparing stacks and spotting regressions, not for a hardware
+number.
