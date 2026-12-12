@@ -43,23 +43,12 @@ PY
 
 # The engine reads feature flags from objs/lib/advancedFeatures.ini. Without
 # it androidboot.* stays on the kernel cmdline, which Android 16 images ignore,
-# and init panics before first-stage mount.
+# and init panics before first-stage mount. `scripts/build-engine.sh` stages
+# this file (plus Qt and Vulkan) through install_prep/all; keep this fallback
+# for trees that were not rebuilt with it.
 OBJS="$ROOT/nemu-engine/aosp/external/qemu/objs"
 INI="$ROOT/nemu-engine/aosp/external/qemu/android/data/advancedFeatures.ini"
 if [ -d "$OBJS" ]; then
     mkdir -p "$OBJS/lib"
     cp -n "$INI" "$OBJS/lib/advancedFeatures.ini" 2>/dev/null || true
-fi
-
-# A regenerated objs/ can lose the Qt and Vulkan runtime links the launcher
-# resolves through DYLD_LIBRARY_PATH; re-point them at the prebuilts.
-QT="$ROOT/nemu-engine/aosp/prebuilts/android-emulator-build/qt/darwin-aarch64"
-if [ -d "$OBJS/lib64" ] && [ -d "$QT" ] && [ ! -e "$OBJS/lib64/qt" ]; then
-    ln -s "$QT" "$OBJS/lib64/qt"
-fi
-VK="$ROOT/nemu-engine/aosp/prebuilts/android-emulator-build/common/vulkan/darwin-aarch64"
-if [ -d "$OBJS/lib64" ] && [ -d "$VK" ] && [ ! -d "$OBJS/lib64/vulkan" ]; then
-    mkdir -p "$OBJS/lib64/vulkan"
-    cp "$VK/libvulkan.dylib" "$VK/libvulkan.google.dylib" "$VK/libMoltenVK.dylib" "$OBJS/lib64/vulkan/"
-    cp "$VK/icds/MoltenVK_icd.json" "$OBJS/lib64/vulkan/"
 fi
