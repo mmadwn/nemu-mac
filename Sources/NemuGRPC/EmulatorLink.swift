@@ -75,6 +75,31 @@ public final class EmulatorLink {
         }
     }
 
+    /// One-shot frame, used after the display configuration changes: the
+    /// stream only pushes frames when the guest draws, so a static screen would
+    /// otherwise keep showing the pre-change frame.
+    public func snapshot(width: Int, height: Int, completion: @escaping (Frame?) -> Void) {
+        var format = Android_Emulation_Control_ImageFormat()
+        format.format = .rgba8888
+        format.width = UInt32(width)
+        format.height = UInt32(height)
+        let call = client.getScreenshot(format)
+        call.response.whenSuccess { image in
+            let w = image.format.width > 0 ? Int(image.format.width) : width
+            let h = image.format.height > 0 ? Int(image.format.height) : height
+            let rotation: Double
+            switch image.format.rotation.rotation {
+            case .landscape: rotation = 90
+            case .reversePortrait: rotation = 180
+            case .reverseLandscape: rotation = -90
+            default: rotation = 0
+            }
+            completion(Frame(mapped: nil, rgba: image.image,
+                            width: w, height: h, rotation: rotation))
+        }
+        call.response.whenFailure { _ in completion(nil) }
+    }
+
     public func stop() {
         stream?.cancel(promise: nil)
         stream = nil

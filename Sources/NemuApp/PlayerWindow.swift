@@ -27,11 +27,13 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate {
     private var hardwareHideWork: DispatchWorkItem?
     private var inFullscreen = false
     private var landscapeOverride = false
+    private var lastDisplaySize = (0, 0)
 
     init(instance: Instance) {
         self.instance = instance
         let display = Self.displaySize(Engine.adb(instance))
             ?? (width: instance.width, height: instance.height)
+        lastDisplaySize = (display.width, display.height)
         let width: CGFloat = 400
         let height = (width * CGFloat(display.height) / CGFloat(max(display.width, 1))).rounded()
         let window = NSWindow(
@@ -84,6 +86,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate {
         // buffer, and stretching it into a landscape box would squash it.
         let streamWidth = max(36, min(instance.width, widthCap) / 36 * 36)
         let streamHeight = instance.height * streamWidth / max(instance.width, 1)
+        surface.panelStreamSize = (streamWidth, streamHeight)
         link.start(width: streamWidth, height: streamHeight) { [weak self] frame in
             guard let self else { return }
             if ProcessInfo.processInfo.environment["NEMU_INPUT_DEBUG"] != nil,
@@ -109,7 +112,10 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate {
                 window.makeFirstResponder(self.surface)
             }
             self.rotationTick += 1
-            if self.rotationTick % 3 == 0 { self.refreshDisplayRotation() }
+            if self.rotationTick % 3 == 0 {
+                self.refreshDisplayRotation()
+                self.refreshDisplaySize()
+            }
             self.statsLock.lock()
             self.fps = self.frames
             self.frames = 0
@@ -374,6 +380,34 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate {
         }
     }
 
+    /// A `wm size` change (rotate preset, reset) moves the logical display
+    /// without changing the panel, so reshape from the display itself instead
+    /// of waiting for a captured-layer frame.
+    private func refreshDisplaySize() {
+        guard let adb else { return }
+        rotationQueue.async { [weak self] in
+            guard let size = Self.displaySize(adb) else { return }
+            DispatchQueue.main.async {
+                guard let self, size != self.lastDisplaySize else { return }
+                self.lastDisplaySize = size
+                self.surface.setLogicalDisplay(width: size.width, height: size.height)
+                self.requestSnapshot()
+            }
+        }
+    }
+
+    /// Pull one frame after a display change; the stream itself only pushes
+    /// frames when the guest draws.
+    private func requestSnapshot() {
+        guard let link else { return }
+        let box = surface.panelStreamSize
+        guard box.0 > 0, box.1 > 0 else { return }
+        link.snapshot(width: box.0, height: box.1) { [weak self] frame in
+            guard let self, let frame else { return }
+            self.surface.submit(frame: frame)
+        }
+    }
+
     func show() {
         window?.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
@@ -457,6 +491,9 @@ final class PlayerSurface: NSView {
     // panel's aspect; require the new size to persist before reshaping.
     private var pendingWindowSize = (0, 0)
     private var pendingWindowTicks = 0
+    /// The request box equals the panel's own aspect; frames at this size come
+    /// from the composed panel, not from a captured layer.
+    var panelStreamSize = (0, 0)
 
     private static let shaderSource = """
     #include <metal_stdlib>
@@ -637,7 +674,10 @@ final class PlayerSurface: NSView {
             message.isHidden = true
         }
 
-        if abs(frame.width - lastWindowWidth) > 2
+        let isPanelFrame = frame.width == panelStreamSize.0
+            && frame.height == panelStreamSize.1
+        if !isPanelFrame,
+           abs(frame.width - lastWindowWidth) > 2
             || abs(frame.height - lastWindowHeight) > 2 {
             if pendingWindowSize == (frame.width, frame.height) {
                 pendingWindowTicks += 1
@@ -645,7 +685,8 @@ final class PlayerSurface: NSView {
                 pendingWindowSize = (frame.width, frame.height)
                 pendingWindowTicks = 1
             }
-            if pendingWindowTicks >= 3 {
+            // The first captured-layer frame has nothing to debounce against.
+            if pendingWindowTicks >= 3 || lastWindowWidth == 0 {
                 pendingWindowTicks = 0
                 pendingWindowSize = (0, 0)
                 lastWindowWidth = frame.width
@@ -702,6 +743,7 @@ final class PlayerSurface: NSView {
             contentWidth = height / CGFloat(aspect)
         }
         window.setContentSize(NSSize(width: contentWidth, height: height))
+        DispatchQueue.main.async { [weak self] in self?.drawLatest() }
         guard let visible else { return }
         var frame = window.frame
         frame.origin.x = min(max(frame.origin.x, visible.minX), visible.maxX - frame.width)
@@ -727,6 +769,10 @@ final class PlayerSurface: NSView {
     override func setFrameSize(_ newSize: NSSize) {
         super.setFrameSize(newSize)
         updateDrawableSize()
+        // The layer keeps its last contents scaled into the new bounds; draw
+        // the retained frame again so a resize never shows a stretched image
+        // while the guest screen is static and sends no frames.
+        DispatchQueue.main.async { [weak self] in self?.drawLatest() }
     }
 
     // MARK: Input
@@ -963,6 +1009,14 @@ final class PlayerSurface: NSView {
 
     /// Logical (on-screen) display size: touches are rotated into the panel's
     /// native portrait space by the guest, so mapping goes logical -> raw.
+    /// Called when `wm size` changes while the stream is running.
+    func setLogicalDisplay(width: Int, height: Int) {
+        guard width > 0, height > 0 else { return }
+        logicalWidth = width
+        logicalHeight = height
+        applyWindowRotation(frameWidth: width, frameHeight: height)
+    }
+
     private var logicalSize: (width: Int, height: Int) {
         let lw = logicalWidth > 0 ? logicalWidth : deviceWidth
         let lh = logicalHeight > 0 ? logicalHeight : deviceHeight
