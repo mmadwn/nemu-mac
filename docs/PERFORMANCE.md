@@ -112,3 +112,48 @@ Read this as an **upper bound on rasterization**, not a fill-rate figure:
 For game-like fill behaviour use a real game (Minetest/STK measurements above);
 vkgfx is for comparing stacks and spotting regressions, not for a hardware
 number.
+
+## Real Vulkan game: Godot 4.3 platformer (2026-12-12)
+
+First real game-engine run over the guest Vulkan path, not a synthetic harness.
+
+- Guest: Test (Android 36.1 arm64, 4 vCPU / 4 GB), 720x1600 @320 dpi,
+  streamed landscape 1600x720.
+- App: Godot **4.3-stable**, `godot-demo-projects` `3d/platformer` (branch 4.3),
+  Forward Mobile renderer (Vulkan), debug export, arm64, 27 MB APK.
+- Launch: `nemuctl install Test platformer43.apk`, `nemuctl launch Test
+  org.godotengine.platformer3d`; FPS from an autoload printing
+  `Engine.get_frames_per_second()` to logcat every 5 s.
+
+Result:
+
+```
+I godot: Vulkan 1.2.293 - Forward Mobile - Using Device #0: Apple - Goldfish GFXStream (Apple M5)
+I godot: FPS 60 draw_calls 180      (steady state, 13 samples)
+```
+
+- 59-61 FPS for a minute after warm-up (37-51 during the first ~40 s), 180 draw
+  calls, vsync-capped; no Vulkan errors or mvk errors in logcat.
+- Touch input works: a swipe moved and turned the character; two captures
+  differ.
+- Field of view, directional shadows, textures and lighting all render.
+
+Godot **4.7.2** does not run the same project on this driver:
+
+```
+[mvk-error] program_source:295:680: error: 'sampler' attribute parameter is out of bounds:
+            must be between 0 and 15
+[mvk-error] VK_ERROR_INVALID_SHADER_NV: Fragment shader function could not be compiled
+ERROR: Couldn't create Vulkan graphics pipelines (VkResult error -1000012000)
+```
+
+Metal caps inline samplers at 16 per stage; the device correctly reports
+`maxPerStageDescriptorSamplers=16`, but the 4.7 Forward Mobile scene shader
+binds 17. This is the upstream Godot regression tracked as godotengine/godot
+#123421 (4.1-4.3 unaffected), not an engine bug: 4.3 runs, 4.7 fails on the
+same device and driver.
+
+Caveat: an open-source demo game, not a commercial title, and the 60 FPS
+vsync cap hides headroom. The 4.7 result means a current Vulkan game that
+keeps more than 16 samplers per stage will fail on MoltenVK regardless of the
+emulator.
