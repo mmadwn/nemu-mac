@@ -50,3 +50,33 @@ adb shell perfetto -o /data/misc/perfetto-traces/tune.pftrace -t 12s \
   sched gfx view am wm hal freq idle
 NEMU_STREAM_STATS=1 build/Nemu.app/Contents/MacOS/NemuApp --player <name>
 ```
+
+## Vulkan workload + two-instance soak (2026-12-12)
+
+Host: M5, 16 GB, macOS 26.5.2; engine = this fork (36.1 base). Two instances booted at
+once: `Test` (4 GB, 4 vCPU, display preset 1600x720) and `EngineTest` (4 GB, 4 vCPU).
+
+Workloads:
+
+- `Test`: SuperTuxKart 1.4 (F-Droid APK) in a story-mode race. STK's Android build is
+  **GLES** (`dumpsys gfxinfo` reports `Pipeline=Skia (OpenGL)`), so this exercises the 3D
+  game path, not guest Vulkan.
+- `EngineTest`: a native arm64 Vulkan compute stress (`vkstress`, NDK, one 262144-wide
+  dispatch × 8 per submit, device `Goldfish GFXStream (Apple M5)`, API 1.2.293). 256 KiB
+  of storage-buffer traffic per dispatch, 900 s.
+
+Results:
+
+| Metric | Value |
+|---|---|
+| Vulkan stress | 255,705 submits / 2,045,640 dispatches over 900 s = **2,273 dispatch/s** sustained |
+| Same stress, single instance (earlier) | 2,774 dispatch/s → **−18%** with a second instance + game load |
+| Stream, Test | every 30 s sample served a frame (`nemuctl shot`), PNG 1.02 → 1.13 MB as the race animated |
+| Stream, EngineTest | served a static 772 KB frame each sample |
+| Engine processes | 0.79–0.88 CPU (ps), RSS 0.66 → 1.01 GB each |
+| Host swap | 8.4 GB used at the start of the window, 8.0 GB at the end (system-wide, not engine-only) |
+| Crashes / fatals | none in either engine log |
+| Shutdown | both reported `Not saving state` (Vulkan instance seen); the stored snapshot was **kept**, not deleted (`snapshot-skip-keep`) |
+
+Limit: no downloadable Vulkan game APK was found for this image, so Vulkan here is a
+sustained compute load (ALU + buffer traffic) rather than a fill-rate rendering game.
