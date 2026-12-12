@@ -499,14 +499,16 @@ final class PlayerSurface: NSView {
     #include <metal_stdlib>
     using namespace metal;
     struct VOut { float4 position [[position]]; float2 uv; };
-    vertex VOut vertexMain(uint vid [[vertex_id]], constant float2 &rot [[buffer(1)]]) {
+    vertex VOut vertexMain(uint vid [[vertex_id]], constant float2 &rot [[buffer(1)]],
+                           constant float4 &crop [[buffer(2)]]) {
         float2 p[3] = { float2(-1.0, -1.0), float2(3.0, -1.0), float2(-1.0, 3.0) };
         float2 uv[3] = { float2(0.0, 1.0), float2(2.0, 1.0), float2(0.0, -1.0) };
         VOut out;
         out.position = float4(p[vid], 0.0, 1.0);
         float2 c = uv[vid] - 0.5;
-        out.uv = float2(c.x * rot.x - c.y * rot.y,
-                        c.x * rot.y + c.y * rot.x) + 0.5;
+        float2 rotated = float2(c.x * rot.x - c.y * rot.y,
+                                c.x * rot.y + c.y * rot.x) + 0.5;
+        out.uv = rotated * crop.xy + crop.zw;
         return out;
     }
     fragment float4 fragmentMain(VOut in [[stage_in]], texture2d<float> tex [[texture(0)]]) {
@@ -697,8 +699,9 @@ final class PlayerSurface: NSView {
             pendingWindowSize = (0, 0)
             pendingWindowTicks = 0
         }
-        let rotatedWidth = Double(frame.width)
-        let rotatedHeight = Double(frame.height)
+        let geometry = contentGeometry(for: frame)
+        let rotatedWidth = geometry.width
+        let rotatedHeight = geometry.height
         let drawableWidth = Double(drawable.texture.width)
         let drawableHeight = Double(drawable.texture.height)
         let scale = min(drawableWidth / rotatedWidth, drawableHeight / rotatedHeight)
@@ -723,6 +726,9 @@ final class PlayerSurface: NSView {
         var rotationUniform = SIMD2<Float>(1.0, 0.0)
         encoder.setVertexBytes(&rotationUniform,
                                length: MemoryLayout<SIMD2<Float>>.size, index: 1)
+        var cropUniform = geometry.crop
+        encoder.setVertexBytes(&cropUniform,
+                               length: MemoryLayout<SIMD4<Float>>.size, index: 2)
         encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
         encoder.endEncoding()
         commandBuffer.present(drawable)
@@ -781,10 +787,9 @@ final class PlayerSurface: NSView {
         lock.lock()
         let frame = latestFrame
         lock.unlock()
-        let frameWidth = frame?.width ?? deviceWidth
-        let frameHeight = frame?.height ?? deviceHeight
-        let displayWidth = CGFloat(frameWidth)
-        let displayHeight = CGFloat(frameHeight)
+        let geometry = frame.map(contentGeometry(for:))
+        let displayWidth = CGFloat(geometry?.width ?? Double(deviceWidth))
+        let displayHeight = CGFloat(geometry?.height ?? Double(deviceHeight))
         guard deviceWidth > 0, deviceHeight > 0,
               displayWidth > 0, displayHeight > 0,
               bounds.width > 0, bounds.height > 0 else { return nil }
@@ -1015,6 +1020,37 @@ final class PlayerSurface: NSView {
         logicalWidth = width
         logicalHeight = height
         applyWindowRotation(frameWidth: width, frameHeight: height)
+    }
+
+    /// Composed panel frames letterbox the logical display; crop to that
+    /// region so the stream shows the display at its own aspect. Returns the
+    /// effective pixel size and the uv transform (scale x, scale y, off x,
+    /// off y) for the vertex shader.
+    private func contentGeometry(
+        for frame: EmulatorLink.Frame
+    ) -> (width: Double, height: Double, crop: SIMD4<Float>) {
+        let isPanel = frame.width == panelStreamSize.0
+            && frame.height == panelStreamSize.1
+        let lw = logicalWidth > 0 ? logicalWidth : deviceWidth
+        let lh = logicalHeight > 0 ? logicalHeight : deviceHeight
+        guard isPanel, lw > 0, lh > 0, deviceWidth > 0, deviceHeight > 0,
+              lw != deviceWidth || lh != deviceHeight else {
+            return (Double(frame.width), Double(frame.height),
+                    SIMD4<Float>(1, 1, 0, 0))
+        }
+        let scale = min(Double(deviceWidth) / Double(lw),
+                        Double(deviceHeight) / Double(lh))
+        let contentW = Double(lw) * scale
+        let contentH = Double(lh) * scale
+        let x = (Double(deviceWidth) - contentW) / 2
+        let y = (Double(deviceHeight) - contentH) / 2
+        let wf = Float(contentW / Double(deviceWidth))
+        let hf = Float(contentH / Double(deviceHeight))
+        let xf = Float(x / Double(deviceWidth))
+        let tf = Float(y / Double(deviceHeight))
+        return (Double(frame.width) * Double(wf),
+                Double(frame.height) * Double(hf),
+                SIMD4<Float>(wf, hf, xf, 1 - tf - hf))
     }
 
     private var logicalSize: (width: Int, height: Int) {
