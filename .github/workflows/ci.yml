@@ -12,9 +12,9 @@ concurrency:
 
 jobs:
   build:
-    # Public macOS arm64 runner. The engine is a local checkout and is not built
-    # here; this gate covers the Swift client and the app-bundle assembly.
-    runs-on: macos-14
+    # The engine is a local checkout and is not built here; this gate covers
+    # the Swift client and the app-bundle assembly.
+    runs-on: macos-latest
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
